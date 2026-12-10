@@ -1,0 +1,23 @@
+[Desktop Entry]
+Name=CaelestiaGram
+GenericName=Messaging client
+Comment=Material Design 3 Expressive Telegram Desktop client for Caelestia Shell
+TryExec=caelestia-gram
+Exec=caelestia-gram -- %U
+Icon=io.github.cipheroute.CaelestiaGram
+Terminal=false
+StartupWMClass=CaelestiaGram
+Type=Application
+Categories=Chat;Network;InstantMessaging;Qt;
+MimeType=x-scheme-handler/tg;x-scheme-handler/tonsite;x-scheme-handler/ton;
+Keywords=tg;chat;im;messaging;messenger;sms;tdesktop;caelestia;
+Actions=quit;
+DBusActivatable=true
+SingleMainWindow=true
+X-GNOME-UsesNotifications=true
+X-GNOME-SingleWindow=true
+
+[Desktop Action quit]
+Exec=caelestia-gram -quit
+Name=Quit CaelestiaGram
+Icon=application-exit

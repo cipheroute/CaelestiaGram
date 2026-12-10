@@ -3194,25 +3194,27 @@ void Message::paintText(
 			p.restore();
 			return;
 		}
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.setBrush(anim::with_alpha(stm->historyTextFg->c, 0.25));
 		const auto line = st::msgFont->height;
-		const auto bar = style::ConvertScale(10);
+		const auto bar = style::ConvertScale(9);
 		const auto widths = text().countLineWidths(trect.width());
 		const auto lines = std::max(int(widths.size()), 1);
 		for (auto i = 0; i != lines; ++i) {
-			const auto width = widths.empty()
+			auto width = widths.empty()
 				? trect.width()
 				: std::clamp(widths[i], line * 2, trect.width());
-			p.drawRoundedRect(
-				QRect(
+			if (lines > 1 && i == lines - 1) {
+				width = std::max(line * 2, int(width * 0.82));
+			}
+			Caelestia::Streamer::PaintRedactedBar(
+				p,
+				QRectF(
 					trect.x(),
-					trect.y() + i * line + (line - bar) / 2,
+					trect.y() + i * line + (line - bar) / 2.0,
 					width,
 					bar),
-				bar / 2.,
-				bar / 2.);
+				stm->historyTextFg->c,
+				0.26,
+				0.13);
 		}
 		return;
 	}

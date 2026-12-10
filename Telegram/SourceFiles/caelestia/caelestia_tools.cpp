@@ -1324,6 +1324,7 @@ void RunLocalWhisperTranscribe(
 namespace {
 
 constexpr auto kReleaseApiUrl = "https://api.github.com/repos/cipheroute/CaelestiaGram/releases/latest";
+constexpr auto kCaelestiaPatchRevision = 1;
 
 [[nodiscard]] QString UpdaterConfigPath() {
 	auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");
@@ -1430,7 +1431,7 @@ void ShowUpdateAvailableBox(
 		const auto summary = Loc(
 			u"Текущая версия: v%1\nНовая версия: %2"_q,
 			u"Current version: v%1\nNew version: %2"_q)
-			.arg(QString::fromLatin1(AppVersionStr), latestTag);
+			.arg(ReleaseVersion(), latestTag);
 		box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
@@ -1702,7 +1703,10 @@ void ShowUpdateAvailableBox(
 } // namespace
 
 QString ReleaseVersion() {
-	return QString::fromLatin1(AppVersionStr);
+	const auto base = QString::fromLatin1(AppVersionStr);
+	return (kCaelestiaPatchRevision > 0)
+		? (base + u'.' + QString::number(kCaelestiaPatchRevision))
+		: base;
 }
 
 bool AutoUpdateEnabled() {

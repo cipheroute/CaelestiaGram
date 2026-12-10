@@ -4,6 +4,7 @@
 #include "base/flat_set.h"
 #include "base/timer.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_theme.h"
 #include "core/application.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
@@ -13,6 +14,9 @@
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include "styles/style_widgets.h"
+#include "ui/effects/animations.h"
+#include "ui/userpic_view.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -21,6 +25,9 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QProcess>
+#include <QtGui/QLinearGradient>
+#include <QtGui/QPainter>
+#include <QtGui/QPainterPath>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
 
@@ -87,6 +94,134 @@ void SaveExceptionList(const QString &key, const QStringList &list) {
 	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
 	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
 	return x ^ (x >> 31);
+}
+
+[[nodiscard]] QColor BlendColors(const QColor &a, const QColor &b, float64 t) {
+	return QColor(
+		std::clamp(int(std::round(a.red() + (b.red() - a.red()) * t)), 0, 255),
+		std::clamp(int(std::round(a.green() + (b.green() - a.green()) * t)), 0, 255),
+		std::clamp(int(std::round(a.blue() + (b.blue() - a.blue()) * t)), 0, 255),
+		std::clamp(int(std::round(a.alpha() + (b.alpha() - a.alpha()) * t)), 0, 255));
+}
+
+void DrawEyeOffGlyph(QPainter &p, const QRectF &rect, const QColor &color) {
+	const auto side = std::min(rect.width(), rect.height());
+	if (side <= 0.) {
+		return;
+	}
+	const auto s = side * 0.46;
+	const auto cx = rect.center().x();
+	const auto cy = rect.center().y();
+	const auto strokeW = std::max(1.4, s * 0.11);
+
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+
+	QPen pen(color, strokeW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+
+	// Almond eye contour
+	const auto halfW = s * 0.44;
+	const auto archH = s * 0.34;
+	QPainterPath eye;
+	eye.moveTo(cx - halfW, cy);
+	eye.quadTo(cx, cy - archH, cx + halfW, cy);
+	eye.quadTo(cx, cy + archH, cx - halfW, cy);
+	p.drawPath(eye);
+
+	// Center pupil ring
+	const auto pupilR = s * 0.14;
+	p.drawEllipse(QPointF(cx, cy), pupilR, pupilR);
+
+	// Diagonal slash
+	const auto slash = s * 0.36;
+	p.drawLine(QPointF(cx - slash, cy + slash), QPointF(cx + slash, cy - slash));
+
+	p.restore();
+}
+
+struct AvatarColors {
+	QColor from;
+	QColor to;
+	QColor glyph;
+};
+
+[[nodiscard]] AvatarColors ResolveAvatarColors(uint64 seed) {
+	const auto &theme = Caelestia::ThemeManager::Instance();
+	const auto fallbackBg = st::windowBgOver->c.isValid()
+		? st::windowBgOver->c
+		: QColor(46, 52, 64);
+	const auto fallbackAccent = st::windowBgActive->c.isValid()
+		? st::windowBgActive->c
+		: QColor(120, 140, 220);
+	const auto fallbackFg = st::windowFg->c.isValid()
+		? st::windowFg->c
+		: QColor(235, 240, 250);
+
+	const auto primary = theme.primaryColor().isValid()
+		? theme.primaryColor()
+		: fallbackAccent;
+	const auto primaryContainer = theme.primaryContainerColor().isValid()
+		? theme.primaryContainerColor()
+		: fallbackBg;
+	const auto onPrimaryContainer = theme.onPrimaryContainerColor().isValid()
+		? theme.onPrimaryContainerColor()
+		: fallbackFg;
+	const auto secondaryContainer = theme.secondaryContainerColor().isValid()
+		? theme.secondaryContainerColor()
+		: fallbackBg;
+	const auto onSecondaryContainer = theme.onSecondaryContainerColor().isValid()
+		? theme.onSecondaryContainerColor()
+		: fallbackFg;
+	const auto surfaceHighest = theme.surfaceContainerHighestColor().isValid()
+		? theme.surfaceContainerHighestColor()
+		: fallbackBg;
+	const auto tertiary = theme.tertiaryColor().isValid()
+		? theme.tertiaryColor()
+		: primary;
+
+	switch (DemoHash(seed) % 3) {
+	case 0:
+		return {
+			.from = primaryContainer,
+			.to = BlendColors(primaryContainer, primary, 0.20),
+			.glyph = onPrimaryContainer,
+		};
+	case 1:
+		return {
+			.from = secondaryContainer,
+			.to = BlendColors(secondaryContainer, primary, 0.18),
+			.glyph = onSecondaryContainer,
+		};
+	default:
+		return {
+			.from = surfaceHighest,
+			.to = BlendColors(surfaceHighest, tertiary, 0.22),
+			.glyph = primary,
+		};
+	}
+}
+
+[[nodiscard]] QPainterPath AvatarClipPath(const QRectF &rect, bool forum) {
+	QPainterPath path;
+	if (forum) {
+		const auto radius = rect.width() * Ui::ForumUserpicRadiusMultiplier();
+		path.addRoundedRect(rect, radius, radius);
+		return path;
+	}
+	const auto corners = Ui::UserpicCorners();
+	if (corners >= 28) {
+		path.addEllipse(rect);
+	} else if (corners > 0) {
+		const auto radius = std::min(
+			rect.width() / 2.0,
+			rect.width() * (float64(corners) / 56.0));
+		path.addRoundedRect(rect, radius, radius);
+	} else {
+		path.addRect(rect);
+	}
+	return path;
 }
 
 [[nodiscard]] Snapshot ComputeSnapshot() {
@@ -757,12 +892,105 @@ bool MaskUsername() {
 }
 
 const QImage &Avatar() {
-	static const auto result = [] {
-		auto image = QImage(256, 256, QImage::Format_ARGB32_Premultiplied);
-		image.fill(QColor(46, 52, 64));
-		return image;
-	}();
-	return result;
+	static QImage cached;
+	static QColor cachedSurface;
+	static QColor cachedPrimaryContainer;
+	static QColor cachedPrimary;
+	static QColor cachedOnPrimaryContainer;
+
+	const auto &theme = Caelestia::ThemeManager::Instance();
+	const auto surface = theme.surfaceContainerHighestColor();
+	const auto primaryContainer = theme.primaryContainerColor();
+	const auto primary = theme.primaryColor();
+	const auto onPrimaryContainer = theme.onPrimaryContainerColor();
+
+	if (cached.isNull()
+		|| cachedSurface != surface
+		|| cachedPrimaryContainer != primaryContainer
+		|| cachedPrimary != primary
+		|| cachedOnPrimaryContainer != onPrimaryContainer) {
+		cachedSurface = surface;
+		cachedPrimaryContainer = primaryContainer;
+		cachedPrimary = primary;
+		cachedOnPrimaryContainer = onPrimaryContainer;
+
+		constexpr auto kSize = 256;
+		auto image = QImage(kSize, kSize, QImage::Format_ARGB32_Premultiplied);
+		image.fill(Qt::transparent);
+
+		const auto colors = ResolveAvatarColors(0);
+		QPainter p(&image);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		QLinearGradient grad(0., 0., kSize, kSize);
+		grad.setColorAt(0., colors.from);
+		grad.setColorAt(1., colors.to);
+		p.setPen(Qt::NoPen);
+		p.setBrush(grad);
+		p.drawRect(QRectF(0., 0., kSize, kSize));
+		DrawEyeOffGlyph(p, QRectF(0., 0., kSize, kSize), colors.glyph);
+		cached = std::move(image);
+	}
+	return cached;
+}
+
+void PaintAvatar(
+		QPainter &p,
+		const QRectF &rect,
+		uint64 seed,
+		bool forum) {
+	if (rect.width() <= 0. || rect.height() <= 0.) {
+		return;
+	}
+	const auto colors = ResolveAvatarColors(seed);
+	const auto clipPath = AvatarClipPath(rect, forum);
+
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+	p.setClipPath(
+		clipPath,
+		p.hasClipping() ? Qt::IntersectClip : Qt::ReplaceClip);
+
+	QLinearGradient grad(rect.topLeft(), rect.bottomRight());
+	grad.setColorAt(0., colors.from);
+	grad.setColorAt(1., colors.to);
+	p.setPen(Qt::NoPen);
+	p.setBrush(grad);
+	p.drawRect(rect);
+
+	const auto ringWidth = std::max(1.0, rect.width() * 0.025);
+	auto ringColor = colors.glyph;
+	ringColor.setAlphaF(ringColor.alphaF() * 0.18);
+	p.setPen(QPen(ringColor, ringWidth));
+	p.setBrush(Qt::NoBrush);
+	p.drawPath(clipPath);
+
+	DrawEyeOffGlyph(p, rect, colors.glyph);
+	p.restore();
+}
+
+void PaintRedactedBar(
+		QPainter &p,
+		const QRectF &rect,
+		const QColor &baseColor,
+		float64 startAlpha,
+		float64 endAlpha) {
+	if (rect.width() <= 0. || rect.height() <= 0.) {
+		return;
+	}
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing, true);
+	QLinearGradient grad(
+		rect.left(),
+		rect.center().y(),
+		rect.right(),
+		rect.center().y());
+	grad.setColorAt(0., anim::with_alpha(baseColor, startAlpha));
+	grad.setColorAt(1., anim::with_alpha(baseColor, endAlpha));
+	p.setPen(Qt::NoPen);
+	p.setBrush(grad);
+	const auto radius = rect.height() / 2.0;
+	p.drawRoundedRect(rect, radius, radius);
+	p.restore();
 }
 
 Exception ExceptionFor(not_null<const PeerData*> peer) {

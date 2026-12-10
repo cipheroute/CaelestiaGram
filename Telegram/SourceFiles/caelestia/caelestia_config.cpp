@@ -201,8 +201,6 @@ constexpr auto kSaveDelay = crl::time(300);
 		{ u"phishing_detector"_q, true },
 
 		// Wave 6 Full Implementations
-		{ u"app_icon"_q, QString() },
-		{ u"app_icon_square"_q, false },
 		{ u"chat_tabs_bar"_q, true },
 		{ u"split_view_in_window"_q, true },
 		{ u"feed_hidden_channels"_q, QString() },

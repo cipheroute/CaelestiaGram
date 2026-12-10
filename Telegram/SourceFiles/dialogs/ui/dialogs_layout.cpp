@@ -461,6 +461,7 @@ enum class Flag {
 	HiddenAuthor     = 0x100,
 	MyNotes          = 0x200,
 	StreamerName     = 0x400,
+	StreamerAvatar   = 0x800,
 };
 inline constexpr bool is_flag_type(Flag) { return true; }
 
@@ -477,92 +478,48 @@ void PaintDialogDate(
 	PaintRowTopRight(p, resolved.text, rectForName, context, resolved.width);
 }
 
-void PaintStreamerOverlay(
-		Painter &p,
-		const PaintContext &context,
-		bool avatar,
-		bool name) {
-	const auto bg = context.active
-		? st::dialogsBgActive
-		: context.selected
-		? st::dialogsBgOver
-		: context.currentBg;
-	const auto st = context.st;
-	auto hq = PainterHighQualityEnabler(p);
-	if (avatar) {
-		const auto rect = QRect(
-			st->padding.left(),
-			st->padding.top(),
-			st->photoSize,
-			st->photoSize);
-		p.fillRect(rect, bg);
-		p.drawImage(rect, Caelestia::Streamer::Avatar());
-	}
-	if (name && !context.narrow) {
-		const auto left = st->nameLeft;
-		const auto right = st->padding.right() + style::ConvertScale(64);
-		const auto width = context.width - left - right;
-		if (width > 0) {
-			const auto height = st::semiboldFont->height;
-			const auto bar = style::ConvertScale(10);
-			p.setPen(Qt::NoPen);
-			p.setBrush(anim::with_alpha(st::dialogsTextFgService->c, 0.25));
-			p.drawRoundedRect(
-				QRect(
-					left,
-					st->nameTop + (height - bar) / 2,
-					width * 3 / 5,
-					bar),
-				bar / 2.,
-				bar / 2.);
-		}
-	}
+[[nodiscard]] uint64 StreamerSeed(PeerData *peer, const void *rowKey) {
+	auto h = peer
+		? uint64(peer->id.value)
+		: uint64(reinterpret_cast<uintptr_t>(rowKey));
+	h += 0x9e3779b97f4a7c15ULL;
+	h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+	return h ^ (h >> 31);
 }
 
-void PaintStreamerRow(
+void PaintStreamerNameBar(
 		Painter &p,
-		int height,
-		const PaintContext &context) {
-	p.fillRect(
-		QRect(0, 0, context.width, height),
-		context.active
-			? st::dialogsBgActive
-			: context.selected
-			? st::dialogsBgOver
-			: context.currentBg);
-	auto hq = PainterHighQualityEnabler(p);
-	p.setPen(Qt::NoPen);
-	p.setBrush(anim::with_alpha(st::dialogsTextFgService->c, 0.25));
-	const auto st = context.st;
-	p.drawImage(
-		QRect(
-			st->padding.left(),
-			st->padding.top(),
-			st->photoSize,
-			st->photoSize),
-		Caelestia::Streamer::Avatar());
+		const PaintContext &context,
+		PeerData *peer,
+		const void *rowKey) {
 	if (context.narrow) {
 		return;
 	}
-	const auto bar = style::ConvertScale(10);
+	const auto st = context.st;
 	const auto left = st->nameLeft;
-	const auto available = context.width - left - st->padding.right();
-	p.drawRoundedRect(
-		QRect(
-			left,
-			st->nameTop + (st::semiboldFont->height - bar) / 2,
-			available * 2 / 5,
-			bar),
-		bar / 2.,
-		bar / 2.);
-	p.drawRoundedRect(
-		QRect(
-			left,
-			st->textTop + (st::dialogsTextFont->height - bar) / 2,
-			available * 2 / 3,
-			bar),
-		bar / 2.,
-		bar / 2.);
+	const auto right = st->padding.right() + style::ConvertScale(64);
+	const auto width = context.width - left - right;
+	if (width <= 0) {
+		return;
+	}
+	const auto h = StreamerSeed(peer, rowKey);
+	const auto nameRatio = 0.36 + 0.26 * (double(h & 0xFF) / 255.0);
+	const auto compactChats = Caelestia::Bool(u"compact_chats"_q);
+	const auto height = st::semiboldFont->height;
+	const auto bar = style::ConvertScale(10);
+	const auto y = compactChats
+		? std::max(0.0, (st->height - bar) / 2.0)
+		: (st->nameTop + (height - bar) / 2.0);
+	const auto nameColor = context.active
+		? st::dialogsNameFgActive->c
+		: st::dialogsNameFg->c;
+	Caelestia::Streamer::PaintRedactedBar(
+		p,
+		QRectF(left, y, width * nameRatio, bar),
+		nameColor,
+		0.26,
+		0.14);
 }
 
 namespace {
@@ -1022,6 +979,170 @@ float64 PaintRowBackgroundAnimated(
 
 } // namespace
 
+void PaintStreamerRow(
+		Painter &p,
+		not_null<const BasicRow*> row,
+		PeerData *peer,
+		int height,
+		const PaintContext &context) {
+	const auto geometry = QRect(0, 0, context.width, height);
+	const auto pillRows = context.search
+		|| Caelestia::ThemeManager::Instance().pillDialogs();
+	const auto bgActive = context.active
+		|| (pillRows && context.narrow && context.topicsExpanded > 0.01);
+	const auto paintRippleHere = row->hasRipple();
+	auto cardPath = QPainterPath();
+	PaintRowBackgroundAnimated(
+		p,
+		geometry,
+		context,
+		*context.currentBg,
+		bgActive,
+		context.selected,
+		row.get(),
+		paintRippleHere ? &cardPath : nullptr);
+	if (paintRippleHere) {
+		if (!cardPath.isEmpty()) {
+			const auto rippleColor = context.active
+				? anim::with_alpha(st::dialogsNameFgActive->c, 0.14)
+				: anim::with_alpha(st::dialogsNameFg->c, 0.10);
+			p.save();
+			PainterHighQualityEnabler hq(p);
+			p.setClipPath(
+				cardPath,
+				p.hasClipping() ? Qt::IntersectClip : Qt::ReplaceClip);
+			row->paintRipple(p, 0, 0, context.width, &rippleColor);
+			p.restore();
+		} else {
+			auto ripple = context.active
+				? st::dialogsRippleBgActive
+				: st::dialogsRippleBg;
+			row->paintRipple(p, 0, 0, context.width, &ripple->c);
+		}
+	}
+
+	const auto st = context.st;
+	const auto narrowMorph = ResolveNarrowMorph(p, context);
+	const auto narrowColW = float64(st->padding.left() * 2 + st->photoSize);
+	const auto narrowShiftX = (narrowColW > st->photoSize)
+		? std::clamp<float64>(
+			((std::min<float64>(context.width, narrowColW) - st->photoSize) / 2.0)
+				- float64(st->padding.left()),
+			-style::ConvertScaleExact(4.0),
+			style::ConvertScaleExact(4.0))
+		: 0.0;
+	const auto compactChats = Caelestia::Bool(u"compact_chats"_q);
+	const auto avatarShiftX = narrowShiftX * narrowMorph;
+	const auto avatarShiftY = compactChats
+		? std::max<float64>(
+			0.0,
+			(float64(height - st->photoSize) / 2.0)
+				- float64(st->padding.top()))
+		: 0.0;
+	const auto seed = StreamerSeed(peer, row.get());
+
+	p.save();
+	if (std::abs(avatarShiftX) > 0.01 || avatarShiftY > 0.01) {
+		p.translate(avatarShiftX, avatarShiftY);
+	}
+	Caelestia::Streamer::PaintAvatar(
+		p,
+		QRectF(
+			st->padding.left(),
+			st->padding.top(),
+			st->photoSize,
+			st->photoSize),
+		seed,
+		peer && peer->isForum());
+	p.restore();
+
+	const auto childListSlide = IsChildListSlide(p);
+	const auto wideAlpha = childListSlide
+		? std::clamp<float64>((1.0 - narrowMorph) / 0.08, 0.0, 1.0)
+		: (narrowMorph <= 0.001)
+		? 1.0
+		: (narrowMorph >= 0.999)
+		? 0.0
+		: std::clamp<float64>(1.0 - (narrowMorph / 0.80), 0.0, 1.0);
+	if (wideAlpha <= 0.001) {
+		return;
+	}
+
+	const auto left = st->nameLeft;
+	const auto available = context.width - left - st->padding.right();
+	if (available <= 0) {
+		return;
+	}
+
+	p.save();
+	if (wideAlpha < 0.999) {
+		p.setOpacity(p.opacity() * wideAlpha);
+	}
+
+	const auto bar = style::ConvertScale(10);
+	const auto nameRatio = 0.36 + 0.26 * (double(seed & 0xFF) / 255.0);
+	const auto previewRatio = 0.48 + 0.34 * (double((seed >> 8) & 0xFF) / 255.0);
+	const auto nameBase = context.active
+		? st::dialogsNameFgActive->c
+		: st::dialogsNameFg->c;
+	const auto textBase = context.active
+		? st::dialogsTextFgActive->c
+		: st::dialogsTextFg->c;
+	const auto dateBase = context.active
+		? st::dialogsDateFgActive->c
+		: st::dialogsDateFg->c;
+
+	if (compactChats) {
+		const auto y = std::max(0.0, (height - bar) / 2.0);
+		Caelestia::Streamer::PaintRedactedBar(
+			p,
+			QRectF(left, y, available * nameRatio, bar),
+			nameBase,
+			0.26,
+			0.14);
+	} else {
+		const auto nameAreaW = std::max(0, available - style::ConvertScale(44));
+		Caelestia::Streamer::PaintRedactedBar(
+			p,
+			QRectF(
+				left,
+				st->nameTop + (st::semiboldFont->height - bar) / 2.0,
+				nameAreaW * nameRatio,
+				bar),
+			nameBase,
+			0.26,
+			0.14);
+
+		const auto dateW = float64(style::ConvertScale(30));
+		const auto dateH = float64(style::ConvertScale(8));
+		if (available > dateW + style::ConvertScale(16)) {
+			Caelestia::Streamer::PaintRedactedBar(
+				p,
+				QRectF(
+					context.width - st->padding.right() - dateW,
+					st->nameTop + (st::semiboldFont->height - dateH) / 2.0,
+					dateW,
+					dateH),
+				dateBase,
+				0.18,
+				0.10);
+		}
+
+		const auto previewBar = style::ConvertScale(9);
+		Caelestia::Streamer::PaintRedactedBar(
+			p,
+			QRectF(
+				left,
+				st->textTop + (st::dialogsTextFont->height - previewBar) / 2.0,
+				available * previewRatio,
+				previewBar),
+			textBase,
+			0.19,
+			0.10);
+	}
+	p.restore();
+}
+
 template <typename PaintItemCallback>
 void PaintRow(
 		Painter &p,
@@ -1130,7 +1251,17 @@ void PaintRow(
 		p.save();
 		p.translate(avatarShiftX, avatarShiftY);
 	}
-	if (flags & Flag::SavedMessages) {
+	if (flags & Flag::StreamerAvatar) {
+		Caelestia::Streamer::PaintAvatar(
+			p,
+			QRectF(
+				context.st->padding.left(),
+				context.st->padding.top(),
+				context.st->photoSize,
+				context.st->photoSize),
+			from ? uint64(from->id.value) : 0ULL,
+			from && from->isForum());
+	} else if (flags & Flag::SavedMessages) {
 		EmptyUserpic::PaintSavedMessages(
 			p,
 			context.st->padding.left(),
@@ -1893,7 +2024,7 @@ void RowPainter::Paint(
 		? Caelestia::Streamer::ForPeer(peer)
 		: Caelestia::Streamer::ChatHide();
 	if (streamer.all()) {
-		PaintStreamerRow(p, row->height(), context);
+		PaintStreamerRow(p, row, peer, row->height(), context);
 		return;
 	}
 	const auto badgesState = entry->chatListBadgesState();
@@ -2011,16 +2142,22 @@ void RowPainter::Paint(
 						Caelestia::Streamer::DemoPreview(peer),
 						rect.width()));
 			} else {
-				auto hq = PainterHighQualityEnabler(p);
-				p.setPen(Qt::NoPen);
-				p.setBrush(anim::with_alpha(color->c, 0.35));
-				const auto barHeight = style::ConvertScale(10);
-				const auto bar = QRect(
-					rect.x(),
-					rect.y() + (rect.height() - barHeight) / 2,
-					rect.width() * 2 / 3,
-					barHeight);
-				p.drawRoundedRect(bar, bar.height() / 2., bar.height() / 2.);
+				const auto h = StreamerSeed(peer, row.get());
+				const auto ratio = 0.48 + 0.32 * (double((h >> 8) & 0xFF) / 255.0);
+				const auto barHeight = style::ConvertScale(9);
+				const auto textColor = contentContext.active
+					? st::dialogsTextFgActive->c
+					: st::dialogsTextFg->c;
+				Caelestia::Streamer::PaintRedactedBar(
+					p,
+					QRectF(
+						rect.x(),
+						rect.y() + (rect.height() - barHeight) / 2.0,
+						rect.width() * ratio,
+						barHeight),
+					textColor,
+					0.22,
+					0.11);
 			}
 		} else if (view) {
 			const auto forum = (peer && contentContext.st->topicsHeight)
@@ -2065,14 +2202,12 @@ void RowPainter::Paint(
 		context,
 		nullptr,
 		badgesState,
-		(streamer.name ? (flags | Flag::StreamerName) : flags),
+		(flags
+			| (streamer.avatar ? Flag::StreamerAvatar : Flag(0))
+			| (streamer.name ? Flag::StreamerName : Flag(0))),
 		paintItemCallback);
-	if (streamer.avatar || streamer.name) {
-		PaintStreamerOverlay(
-			p,
-			context,
-			streamer.avatar,
-			streamer.name);
+	if (streamer.name) {
+		PaintStreamerNameBar(p, context, peer, row.get());
 	}
 }
 

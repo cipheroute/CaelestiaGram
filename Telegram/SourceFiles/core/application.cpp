@@ -8,7 +8,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 
 #include "caelestia/caelestia_ai.h"
-#include "caelestia/caelestia_app_icon.h"
 #include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_innovations.h"
 #include "caelestia/caelestia_streamer.h"
@@ -217,12 +216,6 @@ Application::Application()
 	_platformIntegration->init();
 
 	Caelestia::Config::Instance().setWorkingDir(cWorkingDir());
-	rpl::combine(
-		Caelestia::Config::Instance().stringChanges(u"app_icon"_q),
-		Caelestia::Config::Instance().boolChanges(u"app_icon_square"_q)
-	) | rpl::skip(1) | rpl::on_next([] {
-		Caelestia::AppIcon::Apply();
-	}, _lifetime);
 	Caelestia::Config::Instance().boolChanges(
 		u"streamer_mode"_q
 	) | rpl::skip(1) | rpl::on_next([] {
@@ -742,10 +735,6 @@ void Application::run() {
 	Caelestia::Streamer::Start();
 	Caelestia::StartBackgroundTools();
 	Caelestia::StartInnovations();
-	if (!Caelestia::String(u"app_icon"_q).isEmpty()
-		|| Caelestia::Bool(u"app_icon_square"_q)) {
-		Caelestia::AppIcon::Apply();
-	}
 	Media::Encode::ClearStaleTempFiles();
 	Storage::ClearStaleArchiveFiles();
 	Webview::ClearStaleTemporaryStorage();

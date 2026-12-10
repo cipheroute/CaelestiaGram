@@ -35,6 +35,10 @@ done
 
 if [ -z "$VERSION" ]; then
   VERSION="$(awk '/^AppVersionStr[[:space:]]/ {print $2; exit}' "$ROOT/Telegram/build/version")"
+  PATCH_REV="$(sed -n 's/.*kCaelestiaPatchRevision[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$ROOT/Telegram/SourceFiles/caelestia/caelestia_tools.cpp" | head -n1)"
+  if [ -n "${PATCH_REV:-}" ] && [ "$PATCH_REV" -gt 0 ]; then
+    VERSION="${VERSION}.${PATCH_REV}"
+  fi
 fi
 VERSION="${VERSION#v}"
 TAG="v${VERSION}"

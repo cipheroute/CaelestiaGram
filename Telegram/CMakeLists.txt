@@ -543,8 +543,6 @@ PRIVATE
     calls/group/calls_volume_item.h
     caelestia/caelestia_ai.cpp
     caelestia/caelestia_ai.h
-    caelestia/caelestia_app_icon.cpp
-    caelestia/caelestia_app_icon.h
     caelestia/caelestia_config.cpp
     caelestia/caelestia_config.h
     caelestia/caelestia_e2ee.cpp

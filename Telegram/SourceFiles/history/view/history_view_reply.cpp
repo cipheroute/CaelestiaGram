@@ -1173,19 +1173,18 @@ void Reply::paint(
 								demoWidth));
 						p.setTextPalette(stm->textPalette);
 					} else {
-						auto hq = PainterHighQualityEnabler(p);
-						p.setPen(Qt::NoPen);
-						p.setBrush(anim::with_alpha(cache->icon, 0.35));
-						const auto bar = style::ConvertScale(10);
+						const auto bar = style::ConvertScale(8);
 						const auto line = st::normalFont->height;
-						p.drawRoundedRect(
-							QRect(
+						Caelestia::Streamer::PaintRedactedBar(
+							p,
+							QRectF(
 								textLeft,
-								textTop + (line - bar) / 2,
+								textTop + (line - bar) / 2.0,
 								std::max(textw * 3 / 4, line * 2),
 								bar),
-							bar / 2.,
-							bar / 2.);
+							cache->icon,
+							0.28,
+							0.14);
 						p.setTextPalette(stm->textPalette);
 					}
 				} else _text.draw(p, {

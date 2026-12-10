@@ -11,7 +11,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/crc32hash.h"
 #include "base/options.h"
-#include "caelestia/caelestia_app_icon.h"
 #include "caelestia/caelestia_config.h"
 #include "core/application.h"
 #include "core/sandbox.h"
@@ -148,15 +147,7 @@ base::options::toggle OptionDisableTouchbar({
 const char kOptionNewWindowsSizeAsFirst[] = "new-windows-size-as-first";
 const char kOptionDisableTouchbar[] = "touchbar-disabled";
 
-[[nodiscard]] bool HasCustomAppIcon() {
-	return !Caelestia::String(u"app_icon"_q).isEmpty()
-		|| Caelestia::Bool(u"app_icon_square"_q);
-}
-
 [[nodiscard]] QImage LoadLogo(bool noMargin) {
-	if (HasCustomAppIcon()) {
-		return Caelestia::AppIcon::Current(256);
-	}
 	return QImage(noMargin
 		? u":/gui/art/logo_256_no_margin.png"_q
 		: u":/gui/art/logo_256.png"_q);
@@ -165,17 +156,6 @@ const char kOptionDisableTouchbar[] = "touchbar-disabled";
 [[nodiscard]] QImage &LogoStorage(bool noMargin) {
 	static auto result = LoadLogo(false);
 	static auto resultNoMargin = LoadLogo(true);
-	static auto lastKey = std::pair(
-		Caelestia::String(u"app_icon"_q),
-		Caelestia::Bool(u"app_icon_square"_q));
-	const auto key = std::pair(
-		Caelestia::String(u"app_icon"_q),
-		Caelestia::Bool(u"app_icon_square"_q));
-	if (lastKey != key) {
-		lastKey = key;
-		result = LoadLogo(false);
-		resultNoMargin = LoadLogo(true);
-	}
 	return noMargin ? resultNoMargin : result;
 }
 
@@ -261,9 +241,6 @@ QIcon CreateIcon(Main::Session *session, bool returnNullIfDefault) {
 		Ui::PixmapFromImage(base::duplicate(Logo())));
 
 	if constexpr (!Platform::IsLinux()) {
-		return officialIcon;
-	}
-	if (HasCustomAppIcon()) {
 		return officialIcon;
 	}
 
@@ -472,13 +449,6 @@ MainWindow::MainWindow(not_null<Controller*> controller)
 		100
 	) | rpl::on_next([=](int value) {
 		setWindowOpacity(std::clamp(value, 50, 100) / 100.0);
-	}, lifetime());
-
-	Caelestia::Config::Instance().changes(
-	) | rpl::filter([](const QString &key) {
-		return (key == u"app_icon"_q) || (key == u"app_icon_square"_q);
-	}) | rpl::on_next([=] {
-		updateWindowIcon();
 	}, lifetime());
 
 	Core::App().unreadBadgeChanges(

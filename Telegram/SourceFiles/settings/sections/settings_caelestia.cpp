@@ -5,7 +5,6 @@ This file is part of CaelestiaGram.
 
 #include "base/event_filter.h"
 #include "base/timer.h"
-#include "caelestia/caelestia_app_icon.h"
 #include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_e2ee.h"
 #include "caelestia/caelestia_innovations.h"
@@ -1255,7 +1254,7 @@ void BuildHubContent(SectionBuilder &builder) {
 		Loc(u"Внешний вид и тема"_q, u"Appearance & theme"_q),
 		CaelestiaAppearanceId(),
 		&st::menuIconPalette,
-		{ u"theme"_q, u"appearance"_q, u"внешний вид"_q, u"аватарки"_q, u"иконка"_q },
+		{ u"theme"_q, u"appearance"_q, u"внешний вид"_q, u"аватарки"_q },
 		Caelestia::Config::Instance().intChanges(
 			u"window_opacity"_q,
 			100
@@ -1302,7 +1301,7 @@ void BuildHubContent(SectionBuilder &builder) {
 		.keywords = { u"tabs"_q, u"вкладки"_q, u"чаты"_q },
 	});
 	builder.addDividerText(rpl::single(
-		Loc(u"Палитра Material Design 3, иконка приложения, настройка Caelestia Bar, папок и бокового меню."_q, u"Material Design 3 palette, app icon, Caelestia Bar, folders and drawer setup."_q)));
+		Loc(u"Палитра Material Design 3, настройка Caelestia Bar, папок и бокового меню."_q, u"Material Design 3 palette, Caelestia Bar, folders and drawer setup."_q)));
 
 	builder.addSkip();
 	builder.addSubsectionTitle({
@@ -1661,29 +1660,6 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		u"system_emoji"_q,
 		Loc(u"Системные эмодзи вместо набора Telegram"_q, u"System emoji instead of Telegram set"_q),
 		{ u"emoji"_q, u"эмодзи"_q, u"системные"_q });
-	builder.addButton({
-		.id = u"caelestia/app-icon"_q,
-		.title = rpl::single(Loc(u"Иконка приложения и трея"_q, u"App & tray icon"_q)),
-		.icon = { &st::menuIconPalette },
-		.label = Caelestia::Config::Instance().stringChanges(
-			u"app_icon"_q
-		) | rpl::map([](const QString &v) {
-			if (v == u"accent"_q) return Loc(u"Акцент темы"_q, u"Theme accent"_q);
-			if (v == u"neon"_q) return Loc(u"Неон"_q, u"Neon"_q);
-			if (v == u"aurora"_q) return Loc(u"Аврора"_q, u"Aurora"_q);
-			if (v == u"obsidian"_q || v == u"dark"_q) return Loc(u"Графит"_q, u"Graphite"_q);
-			if (v == u"light"_q) return Loc(u"Светлая"_q, u"Light"_q);
-			if (v == u"sunset"_q) return Loc(u"Закат"_q, u"Sunset"_q);
-			if (v == u"telegram"_q) return u"Telegram"_q;
-			return Loc(u"Оригинал"_q, u"Original"_q);
-		}),
-		.onClick = [controller] {
-			if (controller) {
-				Caelestia::AppIcon::ShowAppIconBox(controller);
-			}
-		},
-		.keywords = { u"icon"_q, u"tray"_q, u"иконка"_q, u"трей"_q },
-	});
 	AddConfigToggle(
 		builder,
 		u"caelestia/compact-chats"_q,
@@ -2367,6 +2343,180 @@ void BuildDeletedContent(SectionBuilder &builder) {
 	builder.addSkip();
 }
 
+class StreamerPreviewWidget final : public Ui::RpWidget {
+public:
+	explicit StreamerPreviewWidget(QWidget *parent)
+	: Ui::RpWidget(parent) {
+		resize(width(), 132);
+		rpl::merge(
+			Caelestia::Config::Instance().changes(
+			) | rpl::filter([](const QString &key) {
+				return key.startsWith(u"streamer_"_q);
+			}) | rpl::to_empty,
+			style::PaletteChanged()
+		) | rpl::on_next([=] {
+			update();
+		}, lifetime());
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		Painter p(this);
+		auto hq = PainterHighQualityEnabler(p);
+
+		const auto &theme = Caelestia::ThemeManager::Instance();
+		const auto cardRect = QRectF(rect()).marginsRemoved(
+			QMarginsF(st::boxRowPadding.left(), 4, st::boxRowPadding.right(), 8));
+		const auto cardBg = theme.surfaceContainerHighColor().isValid()
+			? theme.surfaceContainerHighColor()
+			: st::windowBgOver->c;
+		const auto cardBorder = theme.outlineVariantColor().isValid()
+			? anim::with_alpha(theme.outlineVariantColor(), 0.45)
+			: st::windowBgRipple->c;
+		p.setPen(QPen(cardBorder, 1.));
+		p.setBrush(cardBg);
+		p.drawRoundedRect(cardRect, 16., 16.);
+
+		const auto active = Caelestia::Streamer::Active();
+		const auto primary = theme.primaryColor().isValid()
+			? theme.primaryColor()
+			: st::windowBgActive->c;
+
+		// Top status bar
+		const auto headerY = cardRect.top() + 12.;
+		const auto dotCenter = QPointF(cardRect.left() + 18., headerY + 10.);
+		if (active) {
+			p.setPen(Qt::NoPen);
+			p.setBrush(anim::with_alpha(primary, 0.22));
+			p.drawEllipse(dotCenter, 7.5, 7.5);
+			p.setBrush(primary);
+			p.drawEllipse(dotCenter, 4.0, 4.0);
+		} else {
+			p.setPen(Qt::NoPen);
+			p.setBrush(anim::with_alpha(st::windowSubTextFg->c, 0.55));
+			p.drawEllipse(dotCenter, 4.0, 4.0);
+		}
+
+		const auto pillText = active
+			? Loc(u"Вкл"_q, u"On"_q)
+			: Loc(u"Выкл"_q, u"Off"_q);
+		const auto pillW = std::max(46, st::semiboldFont->width(pillText) + 20);
+		const auto pillRect = QRectF(
+			cardRect.right() - 14. - pillW,
+			headerY,
+			pillW,
+			20.);
+		p.setPen(Qt::NoPen);
+		p.setBrush(active
+			? anim::with_alpha(primary, 0.18)
+			: anim::with_alpha(st::windowSubTextFg->c, 0.14));
+		p.drawRoundedRect(pillRect, 10., 10.);
+		p.setFont(st::semiboldFont);
+		p.setPen(active ? primary : st::windowSubTextFg->c);
+		p.drawText(pillRect, Qt::AlignCenter, pillText);
+
+		const auto titleX = cardRect.left() + 32.;
+		const auto titleW = std::max(40., pillRect.left() - 10. - titleX);
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowFg);
+		const auto statusTitle = active
+			? Loc(u"Защита активна"_q, u"Stream protection active"_q)
+			: Loc(u"Предпросмотр маскировки"_q, u"Masking preview"_q);
+		p.drawText(
+			QRectF(titleX, headerY, titleW, 20.),
+			Qt::AlignLeft | Qt::AlignVCenter,
+			st::semiboldFont->elided(statusTitle, int(titleW)));
+
+		// Mini dialog pill row inside preview
+		const auto rowRect = QRectF(
+			cardRect.left() + 12.,
+			headerY + 28.,
+			cardRect.width() - 24.,
+			64.);
+		const auto rowBg = theme.surfaceContainerHighestColor().isValid()
+			? theme.surfaceContainerHighestColor()
+			: st::boxBg->c;
+		p.setPen(Qt::NoPen);
+		p.setBrush(rowBg);
+		p.drawRoundedRect(rowRect, 14., 14.);
+
+		const auto avSize = 42.;
+		const auto avRect = QRectF(
+			rowRect.left() + 12.,
+			rowRect.top() + (rowRect.height() - avSize) / 2.,
+			avSize,
+			avSize);
+		const auto hideAvatar = active && Caelestia::Bool(u"streamer_private_avatar"_q);
+		const auto hideName = active && Caelestia::Bool(u"streamer_private_name"_q);
+		const auto hideText = active && Caelestia::Bool(u"streamer_private_text"_q);
+
+		if (hideAvatar) {
+			Caelestia::Streamer::PaintAvatar(p, avRect, 774019283ULL, false);
+		} else {
+			p.setPen(Qt::NoPen);
+			p.setBrush(primary);
+			p.drawEllipse(avRect);
+			p.setPen(theme.onPrimaryColor().isValid()
+				? theme.onPrimaryColor()
+				: st::windowFgActive->c);
+			p.setFont(st::semiboldFont);
+			p.drawText(avRect, Qt::AlignCenter, u"A"_q);
+		}
+
+		const auto textX = avRect.right() + 12.;
+		const auto textW = std::max(60., rowRect.right() - 14. - textX);
+		const auto nameY = rowRect.top() + 12.;
+		const auto previewY = rowRect.top() + 34.;
+
+		if (hideName) {
+			Caelestia::Streamer::PaintRedactedBar(
+				p,
+				QRectF(textX, nameY + 4., textW * 0.44, 10.),
+				st::windowFg->c,
+				0.26,
+				0.14);
+			Caelestia::Streamer::PaintRedactedBar(
+				p,
+				QRectF(rowRect.right() - 42., nameY + 5., 28., 8.),
+				st::windowSubTextFg->c,
+				0.18,
+				0.10);
+		} else {
+			p.setFont(st::semiboldFont);
+			p.setPen(st::windowFg);
+			p.drawText(
+				QRectF(textX, nameY, textW - 40., 18.),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				u"Alice"_q);
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				QRectF(rowRect.right() - 46., nameY, 34., 18.),
+				Qt::AlignRight | Qt::AlignVCenter,
+				u"19:30"_q);
+		}
+
+		if (hideText) {
+			Caelestia::Streamer::PaintRedactedBar(
+				p,
+				QRectF(textX, previewY + 4., textW * 0.68, 9.),
+				st::windowSubTextFg->c,
+				0.22,
+				0.11);
+		} else {
+			p.setFont(st::normalFont);
+			p.setPen(st::windowSubTextFg);
+			p.drawText(
+				QRectF(textX, previewY, textW, 18.),
+				Qt::AlignLeft | Qt::AlignVCenter,
+				st::normalFont->elided(
+					Loc(u"Увидимся в 7 вечера!"_q, u"See you at 7pm!"_q),
+					int(textW)));
+		}
+	}
+
+};
+
 void BuildStreamerContent(SectionBuilder &builder) {
 	const auto controller = builder.controller();
 
@@ -2375,6 +2525,13 @@ void BuildStreamerContent(SectionBuilder &builder) {
 		.id = u"caelestia/streamer-title"_q,
 		.title = rpl::single(Loc(u"Режим стримера"_q, u"Streamer mode"_q)),
 		.keywords = { u"streamer"_q, u"стример"_q, u"obs"_q },
+	});
+
+	builder.add([](const WidgetContext &ctx) {
+		return SectionBuilder::WidgetToAdd{
+			.widget = object_ptr<StreamerPreviewWidget>(ctx.container),
+			.align = style::al_justify,
+		};
 	});
 
 	if (const auto streamerBtn = builder.addButton({

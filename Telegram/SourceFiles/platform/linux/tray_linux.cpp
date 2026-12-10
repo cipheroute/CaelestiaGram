@@ -10,8 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/invoke_queued.h"
 #include "base/qt_signal_producer.h"
 #include "base/platform/linux/base_linux_dbus_utilities.h"
-#include "caelestia/caelestia_app_icon.h"
-#include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_theme.h"
 #include "core/application.h"
 #include "core/sandbox.h"
@@ -37,14 +35,6 @@ namespace Platform {
 namespace {
 
 using namespace gi::repository;
-
-[[nodiscard]] QString PanelIconName(int counter, bool muted) {
-	return ApplicationIconName() + ((counter > 0)
-		? (muted
-			? u"-mute"_q
-			: u"-attention"_q)
-		: QString()) + u"-symbolic"_q;
-}
 
 [[nodiscard]] QPainterPath ParseSvgPath(const QString &d) {
 	QPainterPath path;
@@ -146,8 +136,7 @@ struct TrayLogoPaths {
 [[nodiscard]] QImage RenderTrayLogo(
 		int size,
 		QColor bodyColor,
-		QColor primaryColor,
-		bool monochrome) {
+		QColor primaryColor) {
 	QImage img(size, size, QImage::Format_ARGB32_Premultiplied);
 	img.fill(Qt::transparent);
 
@@ -168,7 +157,7 @@ struct TrayLogoPaths {
 	p.setPen(Qt::NoPen);
 	p.setBrush(bodyColor);
 	p.drawPath(logo.whiteBody);
-	p.setBrush(monochrome ? bodyColor : primaryColor);
+	p.setBrush(primaryColor);
 	p.drawPath(logo.upperC);
 	p.drawPath(logo.star1);
 	p.drawPath(logo.star2);
@@ -190,12 +179,8 @@ public:
 
 private:
 	struct State {
-		bool monochrome = false;
 		QColor bodyColor;
 		QColor primaryColor;
-		QColor accentColor;
-		QString appIcon;
-		bool appIconSquare = false;
 	};
 
 	const int _iconSizes[7];
@@ -214,25 +199,20 @@ IconGraphic::IconGraphic()
 IconGraphic::~IconGraphic() = default;
 
 void IconGraphic::updateState() {
-	_new.monochrome = Core::App().settings().trayIconMonochrome();
 	_new.bodyColor = st::windowFg->c;
 	_new.primaryColor = Caelestia::ThemeManager::Instance().primaryColor();
 	if (!_new.primaryColor.isValid()) {
+		_new.primaryColor = st::windowBgActive->c;
+	}
+	if (!_new.primaryColor.isValid()) {
 		_new.primaryColor = _new.bodyColor;
 	}
-	_new.accentColor = st::windowBgActive->c;
-	_new.appIcon = Caelestia::String(u"app_icon"_q);
-	_new.appIconSquare = Caelestia::Bool(u"app_icon_square"_q);
 }
 
 bool IconGraphic::isRefreshNeeded() const {
 	return _trayIcon.isNull()
-		|| _new.monochrome != _current.monochrome
 		|| _new.bodyColor != _current.bodyColor
-		|| _new.primaryColor != _current.primaryColor
-		|| _new.accentColor != _current.accentColor
-		|| _new.appIcon != _current.appIcon
-		|| _new.appIconSquare != _current.appIconSquare;
+		|| _new.primaryColor != _current.primaryColor;
 }
 
 QIcon IconGraphic::trayIcon() {
@@ -245,23 +225,11 @@ QIcon IconGraphic::trayIcon() {
 	});
 
 	QIcon result;
-	if (!_new.appIcon.isEmpty() || _new.appIconSquare) {
-		const auto base = Caelestia::AppIcon::Current(128);
-		for (const auto iconSize : _iconSizes) {
-			result.addPixmap(Ui::PixmapFromImage(base.scaled(
-				iconSize,
-				iconSize,
-				Qt::IgnoreAspectRatio,
-				Qt::SmoothTransformation)));
-		}
-	} else {
-		for (const auto iconSize : _iconSizes) {
-			result.addPixmap(Ui::PixmapFromImage(RenderTrayLogo(
-				iconSize,
-				_new.bodyColor,
-				_new.primaryColor,
-				_new.monochrome)));
-		}
+	for (const auto iconSize : _iconSizes) {
+		result.addPixmap(Ui::PixmapFromImage(RenderTrayLogo(
+			iconSize,
+			_new.bodyColor,
+			_new.primaryColor)));
 	}
 
 	_trayIcon = result;
@@ -328,11 +296,7 @@ Tray::Tray() {
 
 	rpl::merge(
 		style::PaletteChanged(),
-		Caelestia::ThemeManager::Instance().schemeChanges() | rpl::to_empty,
-		Caelestia::Config::Instance().changes(
-		) | rpl::filter([](const QString &key) {
-			return (key == u"app_icon"_q) || (key == u"app_icon_square"_q);
-		}) | rpl::to_empty
+		Caelestia::ThemeManager::Instance().schemeChanges() | rpl::to_empty
 	) | rpl::on_next([=] {
 		updateIcon();
 	}, _lifetime);
@@ -477,10 +441,7 @@ rpl::lifetime &Tray::lifetime() {
 Tray::~Tray() = default;
 
 bool HasMonochromeSetting() {
-	return QIcon::hasThemeIcon(
-		PanelIconName(
-			Core::App().unreadBadge(),
-			Core::App().unreadBadgeMuted()));
+	return false;
 }
 
 } // namespace Platform

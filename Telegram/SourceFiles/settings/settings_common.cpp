@@ -123,6 +123,35 @@ HighlightOverlay::HighlightOverlay(
 			(_phase == Phase::Wait || _phase == Phase::FadeOut) ? 0. : 1.);
 		const auto alpha = _args.opacity * progress;
 
+		if (_target
+			&& _args.shape == HighlightShape::Rect
+			&& _args.margin.isNull()
+			&& _args.radius == 0) {
+			if (const auto button = dynamic_cast<const Ui::SettingsButton*>(
+					_target.data())) {
+				const auto plaquePath = button->expressivePlaquePath();
+				if (!plaquePath.isEmpty()) {
+					PainterHighQualityEnabler hq(p);
+					auto fill = _color->c;
+					fill.setAlphaF(
+						fill.alphaF() * std::min(1.0, _args.opacity * 0.72) * progress);
+					p.setPen(Qt::NoPen);
+					p.setBrush(fill);
+					p.drawPath(plaquePath);
+
+					auto stroke = _color->c;
+					stroke.setAlphaF(stroke.alphaF() * 0.85 * progress);
+					p.save();
+					p.setClipPath(plaquePath);
+					p.setBrush(Qt::NoBrush);
+					p.setPen(QPen(stroke, style::ConvertScaleExact(3.0)));
+					p.drawPath(plaquePath);
+					p.restore();
+					return;
+				}
+			}
+		}
+
 		auto color = _color->c;
 		color.setAlphaF(color.alphaF() * alpha);
 

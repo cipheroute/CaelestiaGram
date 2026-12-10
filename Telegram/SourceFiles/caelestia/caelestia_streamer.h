@@ -1,5 +1,9 @@
 #pragma once
 
+class QColor;
+class QPainter;
+class QRectF;
+
 class PeerData;
 
 namespace Caelestia::Streamer {
@@ -85,6 +89,17 @@ void Start();
 [[nodiscard]] QString MaskId(const QString &id);
 [[nodiscard]] const QString &PlaceholderName();
 [[nodiscard]] const QImage &Avatar();
+void PaintAvatar(
+	QPainter &p,
+	const QRectF &rect,
+	uint64 seed = 0,
+	bool forum = false);
+void PaintRedactedBar(
+	QPainter &p,
+	const QRectF &rect,
+	const QColor &baseColor,
+	float64 startAlpha = 0.28,
+	float64 endAlpha = 0.14);
 
 [[nodiscard]] Exception ExceptionFor(not_null<const PeerData*> peer);
 void SetException(not_null<PeerData*> peer, Exception exception);

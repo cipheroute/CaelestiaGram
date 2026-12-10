@@ -136,14 +136,13 @@ if [ "$PUBLISH" = "1" ]; then
     echo "gh CLI is required for --publish" >&2
     exit 1
   }
-  if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-    git tag "$TAG"
-  fi
-  git push origin "$TAG"
-  if gh release view "$TAG" >/dev/null 2>&1; then
-    gh release upload "$TAG" "$ARCHIVE" "$ROOT/dist/SHA256SUMS" --clobber
+  REPO="cipheroute/CaelestiaGram"
+  git tag -f "$TAG" HEAD
+  git push -f origin "refs/tags/${TAG}"
+  if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+    gh release upload "$TAG" --repo "$REPO" "$ARCHIVE" "$ROOT/dist/SHA256SUMS" --clobber
   else
-    gh release create "$TAG" "$ARCHIVE" "$ROOT/dist/SHA256SUMS" \
+    gh release create "$TAG" --repo "$REPO" "$ARCHIVE" "$ROOT/dist/SHA256SUMS" \
       --title "CaelestiaGram ${TAG}" \
       --generate-notes
   fi

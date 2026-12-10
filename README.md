@@ -19,8 +19,9 @@
 <p align="center">
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
+  <a href="#compatibility">Compatibility</a> ·
   <a href="#building-from-source-linux">Building</a> ·
-  <a href="#manual-upstream-sync">Upstream Sync</a> ·
+  <a href="#inspiration--credits">Credits</a> ·
   <a href="#license">License</a>
 </p>
 
@@ -84,6 +85,14 @@
 
 ---
 
+## Compatibility
+
+- **Hyprland (Wayland):** Primary development environment — actively tested and verified to work smoothly.
+- **Caelestia Shell (Optional):** Works both **with** and **without** Caelestia Shell installed. When present, dynamic Material Design 3 palettes are picked up automatically from `~/.local/state/caelestia/scheme.json`; without it, CaelestiaGram runs standalone with built-in palettes.
+- **Other WMs / DEs (Sway, KDE, GNOME, X11):** Technically supported by the underlying Qt6 / Telegram Desktop stack, but not actively tested — bug reports and PRs are welcome.
+
+---
+
 ## Building from Source (Linux)
 
 ### 1. Clone the repository
@@ -139,6 +148,13 @@ git -C Telegram/lib_ui cherry-pick <commit>
 ```
 
 </details>
+
+---
+
+## Inspiration & Credits
+
+- **[Caelestia Shell](https://github.com/caelestia-dots/shell)** — Huge thanks to the Caelestia Shell project and its authors for the visual direction, Material Design 3 aesthetics, and ecosystem that directly inspired CaelestiaGram.
+- **Telegram Desktop & `lib_ui`** — The open-source C++/Qt6 foundation powering the core client.
 
 ---
 

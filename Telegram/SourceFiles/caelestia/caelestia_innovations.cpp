@@ -47,6 +47,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QLocale>
 #include <QtCore/QProcess>
+#include <QtCore/QProcessEnvironment>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
@@ -60,6 +61,8 @@
 #include <QtNetwork/QNetworkRequest>
 
 #include <algorithm>
+#include <cmath>
+#include <unordered_map>
 #include <vector>
 
 namespace Caelestia {
@@ -69,8 +72,83 @@ constexpr auto kMaxSearchResults = 50;
 constexpr auto kMaxDiffLines = 350;
 constexpr auto kFfmpegTimeoutMs = 20000;
 
-void ApplyAudioDuckingPercent(int targetPercent) {
+struct DuckingState {
+	bool voiceOrRoundActive = false;
+	bool callActive = false;
+	bool ducked = false;
+	std::unordered_map<QString, int> savedVolumes;
+};
+
+[[nodiscard]] bool IsExcludedFromDucking(
+		const QString &block,
+		const QString &selfPid) {
+	const auto pidMarker1 = u"application.process.id = \""_q
+		+ selfPid
+		+ u"\""_q;
+	const auto pidMarker2 = u"pipewire.sec.pid = \""_q
+		+ selfPid
+		+ u"\""_q;
+	if (block.contains(pidMarker1)
+		|| block.contains(pidMarker2)
+		|| block.contains(u"caelestia-gram"_q, Qt::CaseInsensitive)
+		|| block.contains(u"caelestiagram"_q, Qt::CaseInsensitive)
+		|| block.contains(u"telegram"_q, Qt::CaseInsensitive)) {
+		return true;
+	}
+	if (block.contains(u"media.role = \"Notification\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"media.role = \"Event\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"application.name = \"pw-play\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"application.name = \"paplay\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"application.name = \"canberra\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"libcanberra"_q, Qt::CaseInsensitive)) {
+		return true;
+	}
+	if (block.contains(u"node.virtual = \"true\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"node.loopback = \"true\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"application.name = \"all\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"media.name = \"all\""_q, Qt::CaseInsensitive)
+		|| block.contains(u"pw-loopback"_q, Qt::CaseInsensitive)
+		|| block.contains(u"loopback-"_q, Qt::CaseInsensitive)
+		|| block.contains(u"linuxsoundboard"_q, Qt::CaseInsensitive)
+		|| block.contains(u"easyeffects"_q, Qt::CaseInsensitive)) {
+		return true;
+	}
+	return false;
+}
+
+[[nodiscard]] int ParseSinkInputVolumePercent(const QString &block) {
+	static const auto kVolRe = QRegularExpression(
+		uR"(Volume:[^\n]*?\b(\d+)%)"_q);
+	const auto match = kVolRe.match(block);
+	if (!match.hasMatch()) {
+		return 100;
+	}
+	auto ok = false;
+	const auto pct = match.captured(1).toInt(&ok);
+	return ok ? std::clamp(pct, 0, 150) : 100;
+}
+
+void RestoreDuckedVolumes(const std::shared_ptr<DuckingState> &state) {
+	for (const auto &[id, origPercent] : state->savedVolumes) {
+		QProcess::startDetached(
+			u"pactl"_q,
+			{ u"set-sink-input-volume"_q,
+			  id,
+			  QString::number(std::clamp(origPercent, 0, 150)) + u"%"_q });
+	}
+	state->savedVolumes.clear();
+}
+
+void ApplyAudioDucking(
+		const std::shared_ptr<DuckingState> &state,
+		int targetPercent) {
+	const auto clampedTarget = std::clamp(targetPercent, 0, 100);
 	const auto proc = new QProcess();
+	auto env = QProcessEnvironment::systemEnvironment();
+	env.insert(u"LC_ALL"_q, u"C"_q);
+	env.insert(u"LANG"_q, u"C"_q);
+	proc->setProcessEnvironment(env);
+
 	const auto handled = std::make_shared<bool>(false);
 	const auto selfPid = QString::number(QCoreApplication::applicationPid());
 	const auto finish = [=](int exitCode, QProcess::ExitStatus status) {
@@ -78,11 +156,9 @@ void ApplyAudioDuckingPercent(int targetPercent) {
 			return;
 		}
 		*handled = true;
-		if (status == QProcess::NormalExit && exitCode == 0) {
+		if (status == QProcess::NormalExit && exitCode == 0 && state->ducked) {
 			const auto output = QString::fromUtf8(proc->readAllStandardOutput());
 			const auto blocks = output.split(u"Sink Input #"_q, Qt::SkipEmptyParts);
-			const auto pctArg = QString::number(std::clamp(targetPercent, 0, 100))
-				+ u"%"_q;
 			for (const auto &block : blocks) {
 				const auto nl = block.indexOf(u'\n');
 				const auto id = (nl > 0 ? block.left(nl) : block).trimmed();
@@ -91,17 +167,23 @@ void ApplyAudioDuckingPercent(int targetPercent) {
 				})) {
 					continue;
 				}
-				const auto pidMarker = u"application.process.id = \""_q
-					+ selfPid
-					+ u"\""_q;
-				if (block.contains(pidMarker)
-					|| block.contains(u"Telegram"_q, Qt::CaseInsensitive)
-					|| block.contains(u"CaelestiaGram"_q, Qt::CaseInsensitive)) {
+				if (IsExcludedFromDucking(block, selfPid)) {
 					continue;
 				}
-				QProcess::startDetached(
-					u"pactl"_q,
-					{ u"set-sink-input-volume"_q, id, pctArg });
+				const auto origPercent = ParseSinkInputVolumePercent(block);
+				auto it = state->savedVolumes.find(id);
+				if (it == state->savedVolumes.end()) {
+					it = state->savedVolumes.emplace(id, origPercent).first;
+				}
+				const auto base = it->second;
+				const auto desired = std::min(base, clampedTarget);
+				if (desired < base || it != state->savedVolumes.end()) {
+					QProcess::startDetached(
+						u"pactl"_q,
+						{ u"set-sink-input-volume"_q,
+						  id,
+						  QString::number(desired) + u"%"_q });
+				}
 			}
 		}
 		proc->deleteLater();
@@ -377,11 +459,6 @@ void StartInnovations() {
 	started = true;
 
 	static auto lifetime = rpl::lifetime();
-	struct DuckingState {
-		bool voiceOrRoundActive = false;
-		bool callActive = false;
-		bool ducked = false;
-	};
 	const auto state = std::make_shared<DuckingState>();
 	const auto updateDucking = [=] {
 		const auto wantDuck = Bool(u"audio_ducking"_q)
@@ -390,10 +467,12 @@ void StartInnovations() {
 			return;
 		}
 		state->ducked = wantDuck;
-		const auto level = wantDuck
-			? std::clamp(Int(u"audio_ducking_level"_q, 20), 0, 100)
-			: 100;
-		ApplyAudioDuckingPercent(level);
+		if (wantDuck) {
+			const auto level = std::clamp(Int(u"audio_ducking_level"_q, 20), 0, 100);
+			ApplyAudioDucking(state, level);
+		} else {
+			RestoreDuckedVolumes(state);
+		}
 	};
 
 	Media::Player::instance()->updatedNotifier(
@@ -417,15 +496,25 @@ void StartInnovations() {
 		if (key == u"audio_ducking"_q || key == u"audio_ducking_level"_q) {
 			if (!Bool(u"audio_ducking"_q) && state->ducked) {
 				state->ducked = false;
-				ApplyAudioDuckingPercent(100);
+				RestoreDuckedVolumes(state);
 			} else if (state->ducked && key == u"audio_ducking_level"_q) {
-				ApplyAudioDuckingPercent(
+				ApplyAudioDucking(
+					state,
 					std::clamp(Int(u"audio_ducking_level"_q, 20), 0, 100));
 			} else {
 				updateDucking();
 			}
 		}
 	}, lifetime);
+
+	if (const auto app = QCoreApplication::instance()) {
+		QObject::connect(app, &QCoreApplication::aboutToQuit, [=] {
+			if (state->ducked || !state->savedVolumes.empty()) {
+				state->ducked = false;
+				RestoreDuckedVolumes(state);
+			}
+		});
+	}
 }
 
 void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {

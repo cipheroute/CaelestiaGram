@@ -35,14 +35,32 @@
 
 ## Screenshots
 
-> [!NOTE]
-> Screenshots and showcase clips are coming soon — UI previews will be added here.
-
-<!--
 <p align="center">
-  <img src="docs/screenshots/main.png" alt="CaelestiaGram Main Window" width="880" />
+  <img src="docs/screenshots/main-chat.png" alt="CaelestiaGram Main Workspace" width="920" />
 </p>
--->
+
+<table align="center">
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/settings.png" alt="CaelestiaGram Settings" /><br />
+      <sub><strong>CaelestiaGram Settings</strong> — Dynamic MD3 palette &amp; quick actions</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/appearance.png" alt="Material Design 3 & Theme Engine" /><br />
+      <sub><strong>Appearance &amp; Theme</strong> — MD3 theme engine &amp; live preview</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/privacy.png" alt="Privacy & Ghost Mode" /><br />
+      <sub><strong>Privacy &amp; Protection</strong> — Ghost mode, deleted log &amp; anti-tracking</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/command-palette.png" alt="Command Palette" /><br />
+      <sub><strong>Command Palette (Ctrl+Shift+P)</strong> — Keyboard-first actions &amp; presets</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

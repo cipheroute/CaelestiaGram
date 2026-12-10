@@ -422,6 +422,9 @@ void PeerData::setUserpicPhoto(const MTPPhoto &data) {
 }
 
 QImage *PeerData::userpicCloudImage(Ui::PeerUserpicView &view) const {
+	if (Caelestia::Streamer::DemoMode()) {
+		return nullptr;
+	}
 	if (!_userpic.isCurrentView(view.cloud)) {
 		if (!_userpic.empty()) {
 			view.cloud = _userpic.createView();
@@ -476,15 +479,21 @@ void PeerData::loadUserpic() {
 }
 
 bool PeerData::hasUserpic() const {
+	if (Caelestia::Streamer::DemoMode()) {
+		return false;
+	}
 	return !_userpic.empty();
 }
 
 Ui::PeerUserpicView PeerData::activeUserpicView() {
+	if (Caelestia::Streamer::DemoMode()) {
+		return {};
+	}
 	return { .cloud = _userpic.empty() ? nullptr : _userpic.activeView() };
 }
 
 Ui::PeerUserpicView PeerData::createUserpicView() {
-	if (_userpic.empty()) {
+	if (Caelestia::Streamer::DemoMode() || _userpic.empty()) {
 		return {};
 	}
 	auto result = _userpic.createView();
@@ -1369,6 +1378,9 @@ ChannelData *PeerData::broadcastMonoforum() const {
 }
 
 const QString &PeerData::topBarNameText() const {
+	if (Caelestia::Streamer::DemoMode()) {
+		return Caelestia::Streamer::DemoName(this);
+	}
 	if (const auto to = migrateTo()) {
 		return to->topBarNameText();
 	} else if (const auto user = asUser()) {
@@ -1384,6 +1396,9 @@ int PeerData::nameVersion() const {
 }
 
 const QString &PeerData::name() const {
+	if (Caelestia::Streamer::DemoMode()) {
+		return Caelestia::Streamer::DemoName(this);
+	}
 	if (Caelestia::Streamer::HideNameOf(this)) {
 		return Caelestia::Streamer::PlaceholderName();
 	}
@@ -1396,6 +1411,9 @@ const QString &PeerData::name() const {
 }
 
 const QString &PeerData::shortName() const {
+	if (Caelestia::Streamer::DemoMode()) {
+		return Caelestia::Streamer::DemoName(this);
+	}
 	if (Caelestia::Streamer::HideNameOf(this)) {
 		return Caelestia::Streamer::PlaceholderName();
 	}

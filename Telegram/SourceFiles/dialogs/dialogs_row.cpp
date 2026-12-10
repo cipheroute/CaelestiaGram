@@ -587,6 +587,14 @@ void Row::PaintCornerBadgeFrame(
 			const auto radius = context.st->photoSize
 				* Ui::ForumUserpicRadiusMultiplier();
 			Ui::PaintOutlineSegments(q, outline, radius, segments);
+		} else if (peer && Ui::UserpicCorners() < 28) {
+			const auto line = st::dialogsStoriesFull.lineTwice / 2.;
+			const auto skip = line * 3 / 2.;
+			const auto innerRadius = (photoSize - 2. * skip)
+				* Ui::UserpicCorners()
+				/ 56.;
+			const auto radius = std::min(photoSize / 2., innerRadius + skip);
+			Ui::PaintOutlineSegments(q, outline, radius, segments);
 		} else {
 			Ui::PaintOutlineSegments(q, outline, segments);
 		}

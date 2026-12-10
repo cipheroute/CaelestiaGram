@@ -738,7 +738,7 @@ void UserpicButton::paintEvent(QPaintEvent *e) {
 }
 
 void UserpicButton::paintUserpicFrame(Painter &p, QPoint photoPosition) {
-	if (_peer && Caelestia::Streamer::HideAvatar(_peer)) {
+	if (_peer && Caelestia::Streamer::HideAvatar(_peer) && !Caelestia::Streamer::DemoMode()) {
 		auto hq = PainterHighQualityEnabler(p);
 		auto path = QPainterPath();
 		path.addEllipse(QRectF(photoPosition, QSizeF(_st.photoSize, _st.photoSize)));
@@ -751,7 +751,8 @@ void UserpicButton::paintUserpicFrame(Painter &p, QPoint photoPosition) {
 		return;
 	}
 	checkStreamedIsStarted();
-	if (_streamed
+	if (!Caelestia::Streamer::DemoMode()
+		&& _streamed
 		&& _streamed->player().ready()
 		&& !_streamed->player().videoSize().isEmpty()) {
 		const auto paused = _controller

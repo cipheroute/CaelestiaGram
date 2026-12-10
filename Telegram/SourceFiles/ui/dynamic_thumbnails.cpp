@@ -340,6 +340,10 @@ QImage PeerUserpic::image(int size) {
 		}
 		_frame.fill(Qt::transparent);
 
+		auto forceRound = std::optional<Ui::ForceRoundUserpicScope>();
+		if (_forceRound) {
+			forceRound.emplace();
+		}
 		auto p = Painter(&_frame);
 		auto &view = _subscribed->view;
 		_peer->paintUserpic(p, view, {

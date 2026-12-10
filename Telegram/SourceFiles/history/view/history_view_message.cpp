@@ -2141,9 +2141,26 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			auto mediaPosition = QPoint(inner.left(), top);
 			_lastMediaPosition = mediaPosition;
 			p.translate(mediaPosition);
-			media->draw(p, context.translated(
-				-mediaPosition
-			).withSelection(mediaSelection));
+			if (Caelestia::Streamer::DemoMode()) {
+				const auto r = QRect(0, 0, media->width(), media->height());
+				PainterHighQualityEnabler hq(p);
+				auto grad = QLinearGradient(0, 0, r.width(), r.height());
+				grad.setStops({
+					{ 0., QColor(52, 56, 78) },
+					{ 1., QColor(34, 37, 52) },
+				});
+				p.setPen(Qt::NoPen);
+				p.setBrush(grad);
+				const auto rad = style::ConvertScale(12);
+				p.drawRoundedRect(r, rad, rad);
+				p.setFont(st::msgFont);
+				p.setPen(QColor(255, 255, 255, 165));
+				p.drawText(r, Qt::AlignCenter, u"CaelestiaGram · Media"_q);
+			} else {
+				media->draw(p, context.translated(
+					-mediaPosition
+				).withSelection(mediaSelection));
+			}
 			if (context.reactionInfo && !displayInfo && !_reactions) {
 				const auto add = QPoint(0, mediaHeight);
 				context.reactionInfo->position = mediaPosition + add;
@@ -2301,9 +2318,26 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 	} else if (media && media->isDisplayed()) {
 		_lastMediaPosition = g.topLeft();
 		p.translate(g.topLeft());
-		media->draw(p, context.translated(
-			-g.topLeft()
-		).withSelection(skipTextSelection(context.selection)));
+		if (Caelestia::Streamer::DemoMode()) {
+			const auto r = QRect(0, 0, g.width(), g.height());
+			PainterHighQualityEnabler hq(p);
+			auto grad = QLinearGradient(0, 0, r.width(), r.height());
+			grad.setStops({
+				{ 0., QColor(52, 56, 78) },
+				{ 1., QColor(34, 37, 52) },
+			});
+			p.setPen(Qt::NoPen);
+			p.setBrush(grad);
+			const auto rad = style::ConvertScale(12);
+			p.drawRoundedRect(r, rad, rad);
+			p.setFont(st::msgFont);
+			p.setPen(QColor(255, 255, 255, 165));
+			p.drawText(r, Qt::AlignCenter, u"CaelestiaGram · Media"_q);
+		} else {
+			media->draw(p, context.translated(
+				-g.topLeft()
+			).withSelection(skipTextSelection(context.selection)));
+		}
 		if (context.reactionInfo && !_reactions) {
 			const auto add = QPoint(0, g.height());
 			context.reactionInfo->position = g.topLeft() + add;
@@ -3120,6 +3154,42 @@ void Message::paintText(
 		return;
 	}
 	if (Caelestia::Streamer::HideTextOf(history()->peer)) {
+		if (Caelestia::Streamer::DemoMode()) {
+			const auto lineH = std::max(1, st::msgFont->height);
+			const auto lines = std::max(1, trect.height() / lineH);
+			const auto infoW = infoWidth() + style::ConvertScale(14);
+			const auto lastLineW = std::max(lineH * 2, trect.width() - infoW);
+			const auto charW = std::max(1, st::msgFont->spacew * 2);
+			const auto approxChars = (lines <= 1)
+				? std::max(8, lastLineW / charW)
+				: std::max(12, ((trect.width() * (lines - 1)) + lastLineW) / charW);
+			const auto demoText = Caelestia::Streamer::DemoMessageText(
+				uint64(data()->id.bare),
+				approxChars);
+			p.save();
+			p.setClipRect(trect);
+			p.setFont(st::msgFont);
+			p.setPen(stm->historyTextFg);
+			if (lines <= 1) {
+				p.drawTextLeft(
+					trect.x(),
+					trect.y(),
+					trect.right(),
+					st::msgFont->elided(demoText, lastLineW));
+			} else {
+				const auto topRect = QRect(
+					trect.x(),
+					trect.y(),
+					trect.width(),
+					(lines - 1) * lineH);
+				p.drawText(
+					topRect,
+					Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+					demoText);
+			}
+			p.restore();
+			return;
+		}
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(anim::with_alpha(stm->historyTextFg->c, 0.25));

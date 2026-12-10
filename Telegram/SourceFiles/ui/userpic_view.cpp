@@ -32,12 +32,24 @@ constexpr auto kMaxCorners = 28;
 
 int Corners = kMaxCorners;
 bool SingleRadius = false;
+thread_local bool ForceRound = false;
 
 [[nodiscard]] uint8 CornersKey() {
-	return uint8(Corners) | (SingleRadius ? 0x80 : 0);
+	return ForceRound
+		? uint8(kMaxCorners)
+		: (uint8(Corners) | (SingleRadius ? 0x80 : 0));
 }
 
 } // namespace
+
+ForceRoundUserpicScope::ForceRoundUserpicScope()
+: _prev(ForceRound) {
+	ForceRound = true;
+}
+
+ForceRoundUserpicScope::~ForceRoundUserpicScope() {
+	ForceRound = _prev;
+}
 
 void SetUserpicCorners(int corners, bool singleRadius) {
 	Corners = std::clamp(corners, 0, kMaxCorners);
@@ -180,7 +192,7 @@ void ValidateUserpicCache(
 	view.empty = empty;
 	view.shape = shapeValue;
 	view.corners = CornersKey();
-	const auto custom = (Corners < kMaxCorners)
+	const auto custom = (!ForceRound && Corners < kMaxCorners)
 		&& ((shape == PeerUserpicShape::Auto)
 			|| (shape == PeerUserpicShape::Circle)
 			|| (SingleRadius && shape == PeerUserpicShape::Forum));

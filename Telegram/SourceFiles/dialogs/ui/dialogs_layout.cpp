@@ -1996,16 +1996,32 @@ void RowPainter::Paint(
 			? &thread->lastItemDialogsView()
 			: nullptr;
 		if (view && streamer.text) {
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(Qt::NoPen);
-			p.setBrush(anim::with_alpha(color->c, 0.35));
-			const auto barHeight = style::ConvertScale(10);
-			const auto bar = QRect(
-				rect.x(),
-				rect.y() + (rect.height() - barHeight) / 2,
-				rect.width() * 2 / 3,
-				barHeight);
-			p.drawRoundedRect(bar, bar.height() / 2., bar.height() / 2.);
+			if (Caelestia::Streamer::DemoMode() && peer) {
+				p.setFont(st::dialogsTextFont);
+				p.setPen(contentContext.active
+					? st::dialogsTextFgActive
+					: contentContext.selected
+					? st::dialogsTextFgOver
+					: st::dialogsTextFg);
+				p.drawTextLeft(
+					rect.x(),
+					rect.y(),
+					contentContext.width,
+					st::dialogsTextFont->elided(
+						Caelestia::Streamer::DemoPreview(peer),
+						rect.width()));
+			} else {
+				auto hq = PainterHighQualityEnabler(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(anim::with_alpha(color->c, 0.35));
+				const auto barHeight = style::ConvertScale(10);
+				const auto bar = QRect(
+					rect.x(),
+					rect.y() + (rect.height() - barHeight) / 2,
+					rect.width() * 2 / 3,
+					barHeight);
+				p.drawRoundedRect(bar, bar.height() / 2., bar.height() / 2.);
+			}
 		} else if (view) {
 			const auto forum = (peer && contentContext.st->topicsHeight)
 				? peer->forum()
@@ -2037,7 +2053,7 @@ void RowPainter::Paint(
 		row,
 		QRect(0, 0, context.width, row->height()),
 		entry,
-		videoUserpic,
+		Caelestia::Streamer::DemoMode() ? nullptr : videoUserpic,
 		from,
 		entry->chatListPeerBadge(),
 		[=] { entry->updateChatListEntry(); },

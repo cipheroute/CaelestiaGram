@@ -82,6 +82,13 @@ void SaveExceptionList(const QString &key, const QStringList &list) {
 	Config::Instance().setString(key, list.join(','));
 }
 
+[[nodiscard]] uint64 DemoHash(uint64 x) {
+	x += 0x9e3779b97f4a7c15ULL;
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+	return x ^ (x >> 31);
+}
+
 [[nodiscard]] Snapshot ComputeSnapshot() {
 	auto result = Snapshot();
 	result.active = Bool(u"streamer_mode"_q);
@@ -441,8 +448,148 @@ void Start() {
 	timer.callEach(kObsCheckInterval);
 }
 
+bool DemoMode() {
+	static const auto enabled = (qEnvironmentVariableIntValue("CAELESTIA_DEMO_MODE") > 0);
+	return enabled;
+}
+
+const QString &DemoName(not_null<const PeerData*> peer) {
+	if (peer->isSelf()) {
+		static const auto kSelf = u"Alex Mercer"_q;
+		return kSelf;
+	}
+	const auto h = DemoHash(uint64(peer->id.value));
+	switch (TypeOf(peer)) {
+	case ChatType::Private: {
+		static const std::array<QString, 12> kNames = {
+			u"Elena Vance"_q,
+			u"Marcus Chen"_q,
+			u"Sofia Lindqvist"_q,
+			u"Liam Brooks"_q,
+			u"Kira Sato"_q,
+			u"Daniel Weber"_q,
+			u"Nora Patel"_q,
+			u"Alex Rivera"_q,
+			u"Maya Kim"_q,
+			u"Lucas Meyer"_q,
+			u"Chloe Laurent"_q,
+			u"Ethan Cole"_q,
+		};
+		return kNames[h % kNames.size()];
+	}
+	case ChatType::Group: {
+		static const std::array<QString, 6> kGroups = {
+			u"Caelestia Design"_q,
+			u"Hyprland & Wayland"_q,
+			u"Linux Rice Lab"_q,
+			u"Core Engineering"_q,
+			u"Material UI Studio"_q,
+			u"Desktop Perf"_q,
+		};
+		return kGroups[h % kGroups.size()];
+	}
+	case ChatType::Channel: {
+		static const std::array<QString, 6> kChannels = {
+			u"Material Motion"_q,
+			u"Arch Linux News"_q,
+			u"Qt6 & Graphics"_q,
+			u"Release Notes"_q,
+			u"Wayland Weekly"_q,
+			u"Caelestia Updates"_q,
+		};
+		return kChannels[h % kChannels.size()];
+	}
+	case ChatType::Bot: {
+		static const std::array<QString, 4> kBots = {
+			u"Build Bot"_q,
+			u"Ollama Assistant"_q,
+			u"CI Runner"_q,
+			u"Translate Bot"_q,
+		};
+		return kBots[h % kBots.size()];
+	}
+	}
+	static const auto kFallback = u"Caelestia User"_q;
+	return kFallback;
+}
+
+const QString &DemoPreview(not_null<const PeerData*> peer) {
+	static const std::array<QString, 12> kPreviews = {
+		u"Dynamic MD3 palette synced from Caelestia Shell"_q,
+		u"Spring animations feel super smooth at 144 Hz"_q,
+		u"Just pushed the new ChatTabBar transitions"_q,
+		u"Wayland fractional scaling looks razor sharp"_q,
+		u"Check out the updated settings & folder rail"_q,
+		u"PipeWire audio ducking works cleanly during calls"_q,
+		u"Voice message · 0:24"_q,
+		u"Try Ctrl+Shift+P for the command palette"_q,
+		u"Zero stutter on first open — feels native"_q,
+		u"Build finished in 10s across 16 threads"_q,
+		u"Transparent E2EE session verified"_q,
+		u"Unified channel feed is live"_q,
+	};
+	return kPreviews[DemoHash(uint64(peer->id.value) ^ 0x517cc1b727220a95ULL) % kPreviews.size()];
+}
+
+const QString &DemoMessageText(uint64 seed, int maxChars) {
+	const auto h = DemoHash(seed);
+	if (maxChars > 0 && maxChars <= 22) {
+		static const std::array<QString, 8> kShort = {
+			u"Looks super clean!"_q,
+			u"Works on Hyprland"_q,
+			u"144 Hz feels great"_q,
+			u"Just pushed it"_q,
+			u"Zero lag now"_q,
+			u"MD3 looks crisp"_q,
+			u"Nice catch!"_q,
+			u"Ready for release"_q,
+		};
+		return kShort[h % kShort.size()];
+	}
+	if (maxChars > 0 && maxChars <= 52) {
+		static const std::array<QString, 6> kMedium = {
+			u"Dynamic MD3 colors sync from Caelestia Shell."_q,
+			u"Spring animations feel silky smooth at 144 Hz."_q,
+			u"ChatTabBar collapses and expands smoothly now."_q,
+			u"Try Ctrl+Shift+P for the Command Palette."_q,
+			u"PipeWire audio ducking works cleanly in calls."_q,
+			u"Zero micro-stutter when opening Settings."_q,
+		};
+		return kMedium[h % kMedium.size()];
+	}
+	static const std::array<QString, 10> kMessages = {
+		u"Just switched to the new Material Design 3 palette — the contrast and surface elevation look super clean."_q,
+		u"Notice how opening Settings or switching chats uses spring physics with zero frame drops."_q,
+		u"You can press Ctrl+Shift+P anytime to open the Command Palette or Ctrl+Shift+F for the unified channel feed."_q,
+		u"Dynamic colors sync automatically from Caelestia Shell, or run standalone with built-in palettes."_q,
+		u"PipeWire audio ducking gently lowers background music while listening to voice messages."_q,
+		u"Local Ollama integration is ready — summarize long threads without sending data to the cloud."_q,
+		u"Chat tabs at the top make jumping between active conversations effortless."_q,
+		u"Native C++20 and Qt6 performance on Hyprland Wayland — fast startup and smooth 144 Hz scrolling."_q,
+		u"Streamer Mode and Ghost Mode keep your workspace private whenever you share your screen."_q,
+		u"Everything looks crisp. Ready to tag the release and push the screenshots!"_q,
+	};
+	return kMessages[h % kMessages.size()];
+}
+
+QString DemoFolderTitle(int index) {
+	static const std::array<QString, 10> kFolders = {
+		u"Design"_q,
+		u"Dev"_q,
+		u"Linux"_q,
+		u"Channels"_q,
+		u"Work"_q,
+		u"Bots"_q,
+		u"Media"_q,
+		u"News"_q,
+		u"Community"_q,
+		u"Tools"_q,
+	};
+	return kFolders[std::abs(index) % int(kFolders.size())];
+}
+
 bool NotificationsMuted() {
-	return Active() && Bool(u"streamer_notifications_off"_q);
+	return DemoMode() || (Active() && Bool(u"streamer_notifications_off"_q));
 }
 
 ChatType TypeOf(not_null<const PeerData*> peer) {
@@ -455,6 +602,9 @@ ChatType TypeOf(not_null<const PeerData*> peer) {
 }
 
 ChatHide ForPeer(not_null<const PeerData*> peer) {
+	if (DemoMode()) {
+		return { .avatar = false, .name = false, .text = true };
+	}
 	if (!Active()) {
 		return {};
 	}
@@ -479,15 +629,13 @@ bool HideProfile() {
 }
 
 bool HideNameOf(not_null<const PeerData*> peer) {
-	return Current().everywhere
-		&& !peer->isSelf()
-		&& ForPeer(peer).name;
+	return DemoMode()
+		|| (Current().everywhere && !peer->isSelf() && ForPeer(peer).name);
 }
 
 bool HideAvatarOf(not_null<const PeerData*> peer) {
-	return Current().everywhere
-		&& !peer->isSelf()
-		&& ForPeer(peer).avatar;
+	return DemoMode()
+		|| (Current().everywhere && !peer->isSelf() && ForPeer(peer).avatar);
 }
 
 bool HideAvatar(not_null<const PeerData*> peer) {
@@ -495,7 +643,7 @@ bool HideAvatar(not_null<const PeerData*> peer) {
 }
 
 bool HideTextOf(not_null<const PeerData*> peer) {
-	return Current().everywhere && ForPeer(peer).text;
+	return DemoMode() || (Current().everywhere && ForPeer(peer).text);
 }
 
 PhoneMode Phone() {
@@ -518,6 +666,9 @@ PhoneMode SelfPhone() {
 }
 
 QString SelfPhoneText(const QString &formatted) {
+	if (DemoMode()) {
+		return u"+1 202 555 0147"_q;
+	}
 	switch (SelfPhone()) {
 	case PhoneMode::Unknown:
 		return u"Неизвестен"_q;
@@ -552,6 +703,9 @@ IdMode Id() {
 }
 
 QString MaskName(const QString &name) {
+	if (DemoMode()) {
+		return u"Alex Mercer"_q;
+	}
 	if (!HideName()) {
 		return name;
 	}
@@ -559,6 +713,9 @@ QString MaskName(const QString &name) {
 }
 
 QString MaskUsername(const QString &username) {
+	if (DemoMode()) {
+		return u"@caelestia_demo"_q;
+	}
 	switch (Username()) {
 	case UsernameMode::Hidden:
 		return QString();
@@ -573,6 +730,9 @@ QString MaskUsername(const QString &username) {
 }
 
 QString MaskId(const QString &id) {
+	if (DemoMode()) {
+		return u"774019283"_q;
+	}
 	const auto bullet = QChar(0x2022);
 	switch (Id()) {
 	case IdMode::Middle:
@@ -593,7 +753,7 @@ const QString &PlaceholderName() {
 }
 
 bool MaskUsername() {
-	return Username() != UsernameMode::Shown;
+	return DemoMode() || (Username() != UsernameMode::Shown);
 }
 
 const QImage &Avatar() {

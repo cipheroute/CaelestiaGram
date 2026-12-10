@@ -48,6 +48,12 @@ enum class Exception {
 	Hidden,
 };
 
+[[nodiscard]] bool DemoMode();
+[[nodiscard]] const QString &DemoName(not_null<const PeerData*> peer);
+[[nodiscard]] const QString &DemoPreview(not_null<const PeerData*> peer);
+[[nodiscard]] const QString &DemoMessageText(uint64 seed, int maxChars = 0);
+[[nodiscard]] QString DemoFolderTitle(int index);
+
 [[nodiscard]] bool Active();
 [[nodiscard]] rpl::producer<bool> ActiveValue();
 void SetEnabled(bool enabled);

@@ -61,6 +61,14 @@ void SetUserpicCorners(int corners, bool singleRadius);
 [[nodiscard]] int UserpicCorners();
 void DrawUserpicShape(QPainter &p, QRectF rect);
 
+struct ForceRoundUserpicScope {
+	ForceRoundUserpicScope();
+	~ForceRoundUserpicScope();
+
+private:
+	bool _prev = false;
+};
+
 [[nodiscard]] bool PeerUserpicLoading(const PeerUserpicView &view);
 
 void ValidateUserpicCache(

@@ -1091,7 +1091,15 @@ void Reply::paint(
 							.options = Images::Option::RoundSmall,
 							.outer = to.size(),
 						});
-					p.drawPixmap(to.x(), to.y(), preview);
+					if (Caelestia::Streamer::DemoMode()) {
+						auto hq = PainterHighQualityEnabler(p);
+						p.setPen(Qt::NoPen);
+						p.setBrush(anim::with_alpha(cache->icon, 0.35));
+						const auto r = style::ConvertScale(4);
+						p.drawRoundedRect(to, r, r);
+					} else {
+						p.drawPixmap(to.x(), to.y(), preview);
+					}
 					const auto mediaEditor = (view->context()
 						== Context::MediaEditor);
 					if (_spoiler && !mediaEditor) {
@@ -1150,20 +1158,36 @@ void Reply::paint(
 					replyToTextPalette = &*copy;
 				}
 				if (Caelestia::Streamer::HideTextOf(view->history()->peer)) {
-					auto hq = PainterHighQualityEnabler(p);
-					p.setPen(Qt::NoPen);
-					p.setBrush(anim::with_alpha(cache->icon, 0.35));
-					const auto bar = style::ConvertScale(10);
-					const auto line = st::normalFont->height;
-					p.drawRoundedRect(
-						QRect(
-							textLeft,
-							textTop + (line - bar) / 2,
-							std::max(textw * 3 / 4, line * 2),
-							bar),
-						bar / 2.,
-						bar / 2.);
-					p.setTextPalette(stm->textPalette);
+					if (Caelestia::Streamer::DemoMode()) {
+						const auto demoLeft = textLeft + firstLineSkip;
+						const auto demoWidth = std::max(0, textw - firstLineSkip);
+						p.setFont(st::normalFont);
+						p.setPen(stm->historyTextFg);
+						p.drawTextLeft(
+							demoLeft,
+							textTop,
+							demoLeft + demoWidth,
+							st::normalFont->elided(
+								Caelestia::Streamer::DemoMessageText(
+									uint64(view->data()->id.bare) ^ 0x9e3779b9ULL),
+								demoWidth));
+						p.setTextPalette(stm->textPalette);
+					} else {
+						auto hq = PainterHighQualityEnabler(p);
+						p.setPen(Qt::NoPen);
+						p.setBrush(anim::with_alpha(cache->icon, 0.35));
+						const auto bar = style::ConvertScale(10);
+						const auto line = st::normalFont->height;
+						p.drawRoundedRect(
+							QRect(
+								textLeft,
+								textTop + (line - bar) / 2,
+								std::max(textw * 3 / 4, line * 2),
+								bar),
+							bar / 2.,
+							bar / 2.);
+						p.setTextPalette(stm->textPalette);
+					}
 				} else _text.draw(p, {
 					.position = { textLeft, textTop },
 					.geometry = textGeometry(textw, firstLineSkip),

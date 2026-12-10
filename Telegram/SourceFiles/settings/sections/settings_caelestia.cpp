@@ -1406,7 +1406,7 @@ void BuildHubContent(SectionBuilder &builder) {
 			return show ? u"ID / DC"_q : Loc(u"Стандарт"_q, u"Standard"_q);
 		}));
 	builder.addDividerText(rpl::single(
-		Loc(u"Призрак AyuGram, журнал удалённых, режим стримера, жесты, ускорение загрузки и переводчик."_q, u"AyuGram Ghost, deleted messages log, streamer mode, gestures, download boost and translator."_q)));
+		Loc(u"Режим призрака, журнал удалённых, режим стримера, жесты, ускорение загрузки и переводчик."_q, u"Ghost mode, deleted messages log, streamer mode, gestures, download boost and translator."_q)));
 
 	builder.addSkip();
 	builder.addSubsectionTitle({
@@ -2165,7 +2165,7 @@ void BuildGhostContent(SectionBuilder &builder) {
 	builder.addSkip();
 	builder.addSubsectionTitle({
 		.id = u"caelestia/ghost-title"_q,
-		.title = rpl::single(Loc(u"Режим призрака (AyuGram)"_q, u"Ghost mode (AyuGram)"_q)),
+		.title = rpl::single(Loc(u"Режим призрака"_q, u"Ghost mode"_q)),
 		.keywords = { u"ghost"_q, u"призрак"_q, u"ayugram"_q },
 	});
 
@@ -2504,7 +2504,7 @@ void BuildPrivacyContent(SectionBuilder &builder) {
 	AddSectionLink(
 		builder,
 		u"caelestia/link-ghost"_q,
-		Loc(u"Режим призрака (AyuGram)"_q, u"Ghost mode (AyuGram)"_q),
+		Loc(u"Режим призрака"_q, u"Ghost mode"_q),
 		CaelestiaGhostId(),
 		&st::menuIconStealth,
 		{ u"ghost"_q, u"призрак"_q, u"read"_q, u"online"_q },

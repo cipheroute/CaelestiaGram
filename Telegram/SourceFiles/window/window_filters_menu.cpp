@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/choose_filter_box.h"
 #include "boxes/premium_limits_box.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_streamer.h"
 #include "caelestia/caelestia_theme.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -1122,6 +1123,7 @@ void FiltersMenu::refresh() {
 	using Mode = Ui::ChatsFiltersTabsMode;
 	const auto withIcons = (tabsMode() != Mode::TextOnly);
 	_titleIconsLifetime.destroy();
+	auto demoFolderIdx = 0;
 	for (const auto &filter : filters->list()) {
 		if (!filter.id() && Caelestia::Bool(u"hide_all_chats"_q)) {
 			continue;
@@ -1130,8 +1132,16 @@ void FiltersMenu::refresh() {
 		if (nextIsLocked && (currentFilter == filter.id())) {
 			_session->setActiveChatsFilter(FilterId(0));
 		}
-		const auto title = filter.title();
-		const auto titleIcon = (withIcons && filter.id())
+		const auto demoFolder = filter.id() && Caelestia::Streamer::DemoMode();
+		const auto title = demoFolder
+			? Data::ChatFilterTitle{
+				TextWithEntities{
+					Caelestia::Streamer::DemoFolderTitle(demoFolderIdx++)
+				},
+				true,
+			}
+			: filter.title();
+		const auto titleIcon = (withIcons && filter.id() && !demoFolder)
 			? Ui::ResolveFilterTitleIcon(
 				&_session->session(),
 				filter,

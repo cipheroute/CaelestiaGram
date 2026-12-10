@@ -44,7 +44,7 @@ optdepends=(
   'ollama: local on-device AI features'
 )
 source=("CaelestiaGram-v${pkgver}-linux-x86_64.tar.zst::${url}/releases/download/v${pkgver}/CaelestiaGram-v${pkgver}-linux-x86_64.tar.zst")
-sha256sums=('2e2e62599f75664158ea3d5a6bd8a09230acb518373b6bf533e2214032bf7871')
+sha256sums=('873a01cc78092c0995680802418b4131f043211c99528f3dabefc1c99388492b')
 
 package() {
   local _src="${srcdir}/CaelestiaGram-v${pkgver}-linux-x86_64"

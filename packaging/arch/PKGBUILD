@@ -1,6 +1,6 @@
 # Maintainer: cipheroute <https://github.com/cipheroute>
 pkgname=caelestiagram-bin
-pkgver=1.0.0
+pkgver=7.4.7
 pkgrel=1
 pkgdesc="Fast, expressive Material Design 3 Telegram desktop client for Linux"
 arch=('x86_64')

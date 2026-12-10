@@ -10,6 +10,7 @@
 #include "caelestia/caelestia_menu.h"
 #include "caelestia/caelestia_streamer.h"
 #include "core/application.h"
+#include "core/version.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_document.h"
@@ -1322,7 +1323,6 @@ void RunLocalWhisperTranscribe(
 
 namespace {
 
-constexpr auto kReleaseVersion = "1.0.0";
 constexpr auto kReleaseApiUrl = "https://api.github.com/repos/cipheroute/CaelestiaGram/releases/latest";
 
 [[nodiscard]] QString UpdaterConfigPath() {
@@ -1347,7 +1347,7 @@ void WriteUpdaterFileSetting(bool enabled) {
 	file.commit();
 }
 
-[[nodiscard]] std::tuple<int, int, int> ParseSemVer(QString tag) {
+[[nodiscard]] std::tuple<int, int, int, int> ParseSemVer(QString tag) {
 	tag = tag.trimmed();
 	if (tag.startsWith(u'v') || tag.startsWith(u'V')) {
 		tag = tag.mid(1);
@@ -1360,7 +1360,7 @@ void WriteUpdaterFileSetting(bool enabled) {
 	const auto at = [&](int idx) {
 		return (idx < parts.size()) ? parts[idx].toInt() : 0;
 	};
-	return { at(0), at(1), at(2) };
+	return { at(0), at(1), at(2), at(3) };
 }
 
 [[nodiscard]] QString SelfInstallDir() {
@@ -1430,7 +1430,7 @@ void ShowUpdateAvailableBox(
 		const auto summary = Loc(
 			u"Текущая версия: v%1\nНовая версия: %2"_q,
 			u"Current version: v%1\nNew version: %2"_q)
-			.arg(QString::fromLatin1(kReleaseVersion), latestTag);
+			.arg(QString::fromLatin1(AppVersionStr), latestTag);
 		box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
@@ -1510,7 +1510,7 @@ void ShowUpdateAvailableBox(
 							QNetworkRequest::NoLessSafeRedirectPolicy);
 						req.setHeader(
 							QNetworkRequest::UserAgentHeader,
-							u"CaelestiaGram-Updater/1.0"_q);
+							u"CaelestiaGram-Updater/"_q + ReleaseVersion());
 
 						const auto reply = manager->get(req);
 						QObject::connect(
@@ -1666,7 +1666,7 @@ void ShowUpdateAvailableBox(
 						QNetworkRequest::NoLessSafeRedirectPolicy);
 					shaReq.setHeader(
 						QNetworkRequest::UserAgentHeader,
-						u"CaelestiaGram-Updater/1.0"_q);
+						u"CaelestiaGram-Updater/"_q + ReleaseVersion());
 					const auto shaReply = manager->get(shaReq);
 					QObject::connect(shaReply, &QNetworkReply::finished, [=] {
 						const auto data = QString::fromUtf8(shaReply->readAll());
@@ -1702,7 +1702,7 @@ void ShowUpdateAvailableBox(
 } // namespace
 
 QString ReleaseVersion() {
-	return QString::fromLatin1(kReleaseVersion);
+	return QString::fromLatin1(AppVersionStr);
 }
 
 bool AutoUpdateEnabled() {
@@ -1734,7 +1734,7 @@ void CheckForUpdates(
 		QNetworkRequest::NoLessSafeRedirectPolicy);
 	req.setHeader(
 		QNetworkRequest::UserAgentHeader,
-		u"CaelestiaGram-Updater/1.0"_q);
+		u"CaelestiaGram-Updater/"_q + ReleaseVersion());
 	req.setRawHeader("Accept", "application/vnd.github+json");
 
 	const auto reply = manager->get(req);

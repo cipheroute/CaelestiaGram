@@ -24,7 +24,7 @@ Usage:
 Options:
   --autoupdate         Enable automatic update checks (no prompt)
   --no-autoupdate      Disable automatic update checks (no prompt)
-  --version <tag>      Install a specific release tag (e.g. v1.0.0)
+  --version <tag>      Install a specific release tag (e.g. v7.4.7)
   --from-source        Clone and compile from source instead of downloading binary
   --uninstall          Remove CaelestiaGram binary, launcher, icons, and updater config
   -y, --yes            Accept defaults without prompting

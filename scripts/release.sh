@@ -34,7 +34,7 @@ EOF
 done
 
 if [ -z "$VERSION" ]; then
-  VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+  VERSION="$(awk '/^AppVersionStr[[:space:]]/ {print $2; exit}' "$ROOT/Telegram/build/version")"
 fi
 VERSION="${VERSION#v}"
 TAG="v${VERSION}"
@@ -44,6 +44,9 @@ STAGE_DIR="$ROOT/dist/${PKG_NAME}"
 ARCHIVE="$ROOT/dist/${PKG_NAME}.tar.zst"
 
 if [ "$SKIP_BUILD" != "1" ]; then
+  if [ -f "$BUILD_DIR/CMakeCache.txt" ] && ! grep -q "tg_owt-r500" "$BUILD_DIR/CMakeCache.txt"; then
+    rm -rf "$BUILD_DIR"
+  fi
   if [ ! -f "$BUILD_DIR/build.ninja" ]; then
     API_ARGS=()
     if [ -f "$ROOT/.env.local" ]; then
@@ -68,6 +71,8 @@ if [ "$SKIP_BUILD" != "1" ]; then
     fi
 
     cmake -B "$BUILD_DIR" -S "$ROOT" -G Ninja \
+      -DCMAKE_C_COMPILER=clang \
+      -DCMAKE_CXX_COMPILER=clang++ \
       -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
       -DCMAKE_C_COMPILER_LAUNCHER=ccache \
       -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" \

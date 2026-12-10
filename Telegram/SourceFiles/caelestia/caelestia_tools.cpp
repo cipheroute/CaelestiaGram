@@ -20,6 +20,7 @@
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/view/history_view_element.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
@@ -319,6 +320,16 @@ void ProcessDueSnoozes() {
 	}
 }
 
+[[nodiscard]] bool IsRussianLang() {
+	const auto &lang = Lang::GetInstance();
+	return lang.id().startsWith(u"ru"_q)
+		|| lang.baseId().startsWith(u"ru"_q);
+}
+
+[[nodiscard]] QString Loc(const QString &ru, const QString &en) {
+	return IsRussianLang() ? ru : en;
+}
+
 } // namespace
 
 void ShowCommandPalette(not_null<Window::SessionController*> controller) {
@@ -332,34 +343,34 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 	const auto commands = std::make_shared<std::vector<Command>>();
 	*commands = {
 		{
-			u"Умный поиск (раскладка / Regex)"_q,
+			Loc(u"Умный поиск (раскладка / Regex)"_q, u"Smart search (layout / Regex)"_q),
 			u"Ctrl+Shift+L"_q,
 			[=] { ShowSmartSearchBox(controller); },
 		},
 		{
-			u"Блокнот чата (Scratchpad)"_q,
+			Loc(u"Блокнот чата (Scratchpad)"_q, u"Chat scratchpad"_q),
 			u"Ctrl+Shift+N"_q,
 			[=] {
 				if (activePeer) {
 					ShowScratchpadBox(controller, activePeer);
 				} else {
-					controller->showToast(u"Нет открытого чата"_q);
+					controller->showToast(Loc(u"Нет открытого чата"_q, u"No active chat"_q));
 				}
 			},
 		},
 		{
-			u"AI-дайджест непрочитанного"_q,
+			Loc(u"AI-дайджест непрочитанного"_q, u"AI unread digest"_q),
 			u"Ctrl+Shift+D"_q,
 			[=] {
 				if (activeHistory) {
 					AI::ShowChatDigestBox(controller, activeHistory);
 				} else {
-					controller->showToast(u"Нет открытого чата"_q);
+					controller->showToast(Loc(u"Нет открытого чата"_q, u"No active chat"_q));
 				}
 			},
 		},
 		{
-			u"AI-переписывание текста ввода"_q,
+			Loc(u"AI-переписывание текста ввода"_q, u"AI rewrite input"_q),
 			u"Ctrl+Shift+A"_q,
 			[=] {
 				QCoreApplication::postEvent(
@@ -371,89 +382,93 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			},
 		},
 		{
-			u"Открыть чат рядом (Split View)"_q,
+			Loc(u"Открыть чат рядом (Split View)"_q, u"Open chat side-by-side (Split View)"_q),
 			u"Ctrl+Shift+V"_q,
 			[=] { ShowSplitViewBox(controller); },
 		},
 		{
-			u"Правила уведомлений и автоответ"_q,
-			u"Настройка правил для чатов"_q,
+			Loc(u"Правила уведомлений и автоответ"_q, u"Notification rules & auto-reply"_q),
+			Loc(u"Настройка правил для чатов"_q, u"Configure per-chat rules"_q),
 			[=] { ShowRulesBox(controller); },
 		},
 		{
-			u"Пароль-приманка (Decoy Mode)"_q,
-			u"Настройка режима приманки"_q,
+			Loc(u"Пароль-приманка (Decoy Mode)"_q, u"Decoy passcode (Decoy Mode)"_q),
+			Loc(u"Настройка режима приманки"_q, u"Configure decoy mode"_q),
 			[=] { ShowDecoySettingsBox(controller); },
 		},
 		{
-			u"Ключ E2EE текущего чата"_q,
-			u"Шифрование и отпечаток ключа"_q,
+			Loc(u"Ключ E2EE текущего чата"_q, u"Current chat E2EE key"_q),
+			Loc(u"Шифрование и отпечаток ключа"_q, u"Encryption & key fingerprint"_q),
 			[=] {
 				if (activePeer) {
 					E2EE::ShowKeyBox(controller, activePeer);
 				} else {
-					controller->showToast(u"Нет открытого чата"_q);
+					controller->showToast(Loc(u"Нет открытого чата"_q, u"No active chat"_q));
 				}
 			},
 		},
 		{
-			u"Переключить Режим призрака"_q,
-			GhostActive() ? u"Сейчас включён"_q : u"Сейчас выключен"_q,
+			Loc(u"Переключить Режим призрака"_q, u"Toggle Ghost mode"_q),
+			GhostActive()
+				? Loc(u"Сейчас включён"_q, u"Currently on"_q)
+				: Loc(u"Сейчас выключен"_q, u"Currently off"_q),
 			[=] { SetGhostAll(!GhostActive()); },
 		},
 		{
-			u"Переключить Режим стримера"_q,
-			Streamer::Active() ? u"Сейчас включён"_q : u"Сейчас выключен"_q,
+			Loc(u"Переключить Режим стримера"_q, u"Toggle Streamer mode"_q),
+			Streamer::Active()
+				? Loc(u"Сейчас включён"_q, u"Currently on"_q)
+				: Loc(u"Сейчас выключен"_q, u"Currently off"_q),
 			[=] { Streamer::Toggle(); },
 		},
 		{
-			u"Пресет: Обычный"_q,
-			u"Стандартное поведение"_q,
+			Loc(u"Пресет: Обычный"_q, u"Preset: Normal"_q),
+			Loc(u"Стандартное поведение"_q, u"Standard behavior"_q),
 			[=] { ApplyBehaviorPreset(0); },
 		},
 		{
-			u"Пресет: Призрак"_q,
-			u"Максимальная приватность"_q,
+			Loc(u"Пресет: Призрак"_q, u"Preset: Ghost"_q),
+			Loc(u"Максимальная приватность"_q, u"Maximum privacy"_q),
 			[=] { ApplyBehaviorPreset(1); },
 		},
 		{
-			u"Пресет: Стример"_q,
-			u"Скрытие чувствительных данных"_q,
+			Loc(u"Пресет: Стример"_q, u"Preset: Streamer"_q),
+			Loc(u"Скрытие чувствительных данных"_q, u"Hide sensitive data"_q),
 			[=] { ApplyBehaviorPreset(2); },
 		},
 		{
-			u"Пресет: Фокус"_q,
-			u"Без уведомлений и отвлечений"_q,
+			Loc(u"Пресет: Фокус"_q, u"Preset: Focus"_q),
+			Loc(u"Без уведомлений и отвлечений"_q, u"Mute distractions & notifications"_q),
 			[=] { ApplyBehaviorPreset(3); },
 		},
 		{
-			u"Журнал удалённых"_q,
-			u"Просмотр сохранённых удалённых сообщений"_q,
+			Loc(u"Журнал удалённых"_q, u"Deleted messages log"_q),
+			Loc(u"Просмотр сохранённых удалённых сообщений"_q, u"Browse saved deleted messages"_q),
 			[=] { ShowDeletedLogBox(controller); },
 		},
 		{
-			u"Шаблоны ответов"_q,
-			u"Управление быстрыми командами /cmd"_q,
+			Loc(u"Шаблоны ответов"_q, u"Reply snippets"_q),
+			Loc(u"Управление быстрыми командами /cmd"_q, u"Manage quick /cmd templates"_q),
 			[=] { ShowSnippetsBox(controller); },
 		},
 		{
-			u"Лента каналов (Feed)"_q,
-			u"Последние посты из загруженных каналов"_q,
+			Loc(u"Лента каналов (Feed)"_q, u"Channel feed"_q),
+			Loc(u"Последние посты из загруженных каналов"_q, u"Latest posts from loaded channels"_q),
 			[=] { ShowChannelFeedBox(controller); },
 		},
 		{
-			u"Модели локального Whisper"_q,
-			u"Выбор и загрузка моделей (tiny / base / small)"_q,
+			Loc(u"Модели локального Whisper"_q, u"Local Whisper models"_q),
+			Loc(u"Выбор и загрузка моделей (tiny / base / small)"_q, u"Choose & download models (tiny / base / small)"_q),
 			[=] { ShowWhisperModelsBox(controller); },
 		},
 		{
-			u"Открытые чаты (Вкладки)"_q,
-			u"Быстрое переключение между недавними чатами"_q,
+			Loc(u"Открытые чаты (Вкладки)"_q, u"Open chats (Tabs)"_q),
+			Loc(u"Быстрое переключение между недавними чатами"_q, u"Switch quickly between recent chats"_q),
 			[=] { ShowOpenChatTabsBox(controller); },
 		},
 		{
-			u"К первому сообщению текущего чата"_q,
-			u"Перейти в начало активного диалога"_q,
+			Loc(u"К первому сообщению текущего чата"_q, u"Jump to first message"_q),
+			Loc(u"Перейти в начало активного диалога"_q, u"Go to the start of the active chat"_q),
 			[=] {
 				if (const auto history = controller->activeChatCurrent().history()) {
 					controller->showPeerHistory(
@@ -461,48 +476,48 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 						Window::SectionShow::Way::Forward,
 						MsgId(1));
 				} else {
-					controller->showToast(u"Нет открытого чата"_q);
+					controller->showToast(Loc(u"Нет открытого чата"_q, u"No active chat"_q));
 				}
 			},
 		},
 		{
-			u"Экспорт настроек"_q,
-			u"Скопировать конфигурацию JSON в буфер"_q,
+			Loc(u"Экспорт настроек"_q, u"Export settings"_q),
+			Loc(u"Скопировать конфигурацию JSON в буфер"_q, u"Copy JSON configuration to clipboard"_q),
 			[=] {
 				QGuiApplication::clipboard()->setText(
 					QString::fromUtf8(Config::Instance().exportJson()));
-				controller->showToast(u"Настройки скопированы в буфер"_q);
+				controller->showToast(Loc(u"Настройки скопированы в буфер"_q, u"Settings copied to clipboard"_q));
 			},
 		},
 		{
-			u"Сброс настроек"_q,
-			u"Вернуть настройки CaelestiaGram по умолчанию"_q,
+			Loc(u"Сброс настроек"_q, u"Reset settings"_q),
+			Loc(u"Вернуть настройки CaelestiaGram по умолчанию"_q, u"Restore CaelestiaGram defaults"_q),
 			[=] {
 				Config::Instance().reset();
-				controller->showToast(u"Настройки сброшены"_q);
+				controller->showToast(Loc(u"Настройки сброшены"_q, u"Settings reset"_q));
 			},
 		},
 		{
-			u"Открыть настройки CaelestiaGram"_q,
-			u"Перейти к разделу настроек"_q,
+			Loc(u"Открыть настройки CaelestiaGram"_q, u"Open CaelestiaGram settings"_q),
+			Loc(u"Перейти к разделу настроек"_q, u"Go to settings section"_q),
 			[=] { controller->showSettings(Settings::CaelestiaId()); },
 		},
 		{
-			u"Поиск по настройкам CaelestiaGram"_q,
-			u"Найти любой параметр CaelestiaGram"_q,
+			Loc(u"Поиск по настройкам CaelestiaGram"_q, u"Search CaelestiaGram settings"_q),
+			Loc(u"Найти любой параметр CaelestiaGram"_q, u"Find any CaelestiaGram option"_q),
 			[=] { controller->showSettings(Settings::CaelestiaSearchId()); },
 		},
 	};
 
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Палитра команд"_q));
+		box->setTitle(rpl::single(Loc(u"Палитра команд"_q, u"Command palette"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto search = box->addRow(
 			object_ptr<Ui::InputField>(
 				box,
 				st::defaultInputField,
-				rpl::single(u"Поиск команды..."_q)),
+				rpl::single(Loc(u"Поиск команды..."_q, u"Search commands..."_q))),
 			st::boxRowPadding + QMargins(0, 0, 0, 8));
 		box->setFocusCallback([=] {
 			search->setFocusFast();
@@ -542,7 +557,7 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 				list->add(
 					object_ptr<Ui::FlatLabel>(
 						list,
-						rpl::single(u"Команды не найдены"_q),
+						rpl::single(Loc(u"Команды не найдены"_q, u"No commands found"_q)),
 						st::boxLabel),
 					st::boxRowPadding);
 			}
@@ -554,7 +569,7 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 		}, search->lifetime());
 		rebuild(QString());
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(rpl::single(Loc(u"Закрыть"_q, u"Close"_q)), [=] { box->closeBox(); });
 	}));
 }
 

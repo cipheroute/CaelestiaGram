@@ -475,6 +475,9 @@ void PeerData::paintUserpic(
 }
 
 void PeerData::loadUserpic() {
+	if (Caelestia::Streamer::DemoMode()) {
+		return;
+	}
 	_userpic.load(&session(), userpicOrigin());
 }
 
@@ -592,10 +595,16 @@ bool PeerData::userpicPhotoUnknown() const {
 }
 
 PhotoId PeerData::userpicPhotoId() const {
+	if (Caelestia::Streamer::DemoMode()) {
+		return 0;
+	}
 	return userpicPhotoUnknown() ? 0 : _userpicPhotoId;
 }
 
 bool PeerData::userpicHasVideo() const {
+	if (Caelestia::Streamer::DemoMode()) {
+		return false;
+	}
 	return _userpicHasVideo != 0;
 }
 
@@ -1588,6 +1597,9 @@ void PeerData::setEmojiStatus(EmojiStatusId emojiStatusId, TimeId until) {
 }
 
 EmojiStatusId PeerData::emojiStatusId() const {
+	if (Caelestia::Streamer::DemoMode()) {
+		return {};
+	}
 	return _emojiStatusId;
 }
 

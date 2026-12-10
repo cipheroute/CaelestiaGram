@@ -1191,7 +1191,8 @@ void Message::refreshRightBadge() {
 			: TextUtilities::RemoveEmoji(TextUtilities::SingleLine(text)))
 	};
 	const auto boosts = item->boostsApplied();
-	const auto needBadge = !tagText.empty() || boosts;
+	const auto needBadge = !Caelestia::Streamer::DemoMode()
+		&& (!tagText.empty() || boosts);
 	if (!needBadge) {
 		if (Has<RightBadge>()) {
 			RemoveComponents(RightBadge::Bit());
@@ -2641,7 +2642,10 @@ void Message::paintFromName(
 		? st::dialogsPremiumIcon.icon.width()
 		: 0;
 	const auto via = item->Get<HistoryMessageVia>();
-	const auto viaShown = via && !displayForwardedFrom() && via->width;
+	const auto viaShown = via
+		&& !displayForwardedFrom()
+		&& via->width
+		&& !Caelestia::Streamer::DemoMode();
 	const auto viaSkipWidth = viaShown
 		? (via->width + st::msgServiceFont->spacew)
 		: 0;
@@ -4441,7 +4445,10 @@ bool Message::getStateFromName(
 			? st::dialogsPremiumIcon.icon.width()
 			: 0;
 		const auto via = item->Get<HistoryMessageVia>();
-		const auto viaShown = via && !displayForwardedFrom() && via->width;
+		const auto viaShown = via
+		&& !displayForwardedFrom()
+		&& via->width
+		&& !Caelestia::Streamer::DemoMode();
 		const auto viaSkipWidth = viaShown
 			? (via->width + st::msgServiceFont->spacew)
 			: 0;

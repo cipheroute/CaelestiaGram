@@ -1118,12 +1118,12 @@ void PaintRow(
 	const auto isTopic = (entry->asTopic() != nullptr);
 	const auto compactChats = Caelestia::Bool(u"compact_chats"_q);
 	const auto avatarShiftX = isTopic ? 0.0 : (narrowShiftX * narrowMorph);
-	const auto avatarShiftY = (isTopic && !compactChats)
-		? 0.0
-		: std::max<float64>(
+	const auto avatarShiftY = compactChats
+		? std::max<float64>(
 			0.0,
 			(float64(geometry.height() - context.st->photoSize) / 2.0)
-				- float64(context.st->padding.top()));
+				- float64(context.st->padding.top()))
+		: 0.0;
 	const auto savedOpacity = p.opacity();
 
 	if (std::abs(avatarShiftX) > 0.01 || avatarShiftY > 0.01) {

@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/unixtime.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_streamer.h"
 #include "caelestia/caelestia_theme.h"
 #include "data/data_channel.h"
 #include "data/data_community.h"
@@ -422,6 +423,7 @@ const style::DialogRow &Row::ComputeSt(
 	if (const auto history = entry->asHistory()) {
 		const auto hasTags = entry->hasChatsFilterTags(filterId);
 		const auto wideRow = !Caelestia::Bool(u"compact_chats"_q)
+			&& !Caelestia::Streamer::DemoMode()
 			&& (history->peer->displayAsForum()
 				|| history->amMonoforumAdmin());
 		return wideRow

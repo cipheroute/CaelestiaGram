@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/unread_badge.h"
 
+#include "caelestia/caelestia_streamer.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/data_emoji_statuses.h"
 #include "data/data_peer.h"
@@ -250,6 +251,12 @@ PeerBadge::~PeerBadge() = default;
 
 int PeerBadge::drawGetWidth(Painter &p, Descriptor &&descriptor) {
 	Expects(descriptor.customEmojiRepaint != nullptr);
+	if (Caelestia::Streamer::DemoMode()) {
+		if (_emojiStatus) {
+			_emojiStatus->painted = false;
+		}
+		return 0;
+	}
 
 	const auto peer = descriptor.peer;
 	if ((descriptor.scam && (peer->isScam() || peer->isFake()))

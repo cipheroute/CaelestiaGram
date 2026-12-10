@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_badge.h"
 
+#include "caelestia/caelestia_streamer.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/data_changes.h"
 #include "data/data_emoji_statuses.h"
@@ -276,6 +277,9 @@ Data::CustomEmojiSizeTag Badge::sizeTag() const {
 }
 
 rpl::producer<Badge::Content> BadgeContentForPeer(not_null<PeerData*> peer) {
+	if (Caelestia::Streamer::DemoMode()) {
+		return rpl::single(Badge::Content{});
+	}
 	const auto statusOnlyForPremium = peer->isUser();
 	return rpl::combine(
 		BadgeValue(peer),
@@ -298,6 +302,9 @@ rpl::producer<Badge::Content> BadgeContentForPeer(not_null<PeerData*> peer) {
 
 rpl::producer<Badge::Content> VerifiedContentForPeer(
 		not_null<PeerData*> peer) {
+	if (Caelestia::Streamer::DemoMode()) {
+		return rpl::single(Badge::Content{});
+	}
 	return BadgeValue(peer) | rpl::map([=](BadgeType badge) {
 		if (badge != BadgeType::Verified) {
 			badge = BadgeType::None;
@@ -308,6 +315,9 @@ rpl::producer<Badge::Content> VerifiedContentForPeer(
 
 rpl::producer<Badge::Content> BotVerifyBadgeForPeer(
 		not_null<PeerData*> peer) {
+	if (Caelestia::Streamer::DemoMode()) {
+		return rpl::single(Badge::Content{});
+	}
 	return peer->session().changes().peerFlagsValue(
 		peer,
 		Data::PeerUpdate::Flag::VerifyInfo

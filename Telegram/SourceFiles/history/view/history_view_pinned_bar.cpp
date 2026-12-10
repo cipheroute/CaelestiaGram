@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_bot.h"
 #include "apiwrap.h"
 #include "base/weak_ptr.h"
+#include "caelestia/caelestia_streamer.h"
 #include "core/click_handler_types.h"
 #include "core/ui_integration.h"
 #include "data/data_changes.h"
@@ -39,7 +40,9 @@ namespace {
 		not_null<HistoryItem*> item,
 		Fn<void()> repaint) {
 	return Ui::MessageBarContent{
-		.text = item->inReplyText(),
+		.text = Caelestia::Streamer::DemoMode()
+			? TextWithEntities{ Caelestia::Streamer::DemoMessageText(item->id.bare) }
+			: item->inReplyText(),
 		.context = Core::TextContext({
 			.session = &item->history()->session(),
 			.repaint = std::move(repaint),
@@ -141,7 +144,9 @@ QImage PreviewImage::image(int size) {
 			Data::MessageUpdate::Flag::Edited
 		) | rpl::map([=]() -> rpl::producer<Ui::MessageBarContent> {
 			const auto media = item->media();
-			if (!media || !media->hasReplyPreview()) {
+			if (Caelestia::Streamer::DemoMode()
+				|| !media
+				|| !media->hasReplyPreview()) {
 				return rpl::single(ContentWithoutPreview(item, repaint));
 			}
 			// Media resets free the old object before any Edited is sent.

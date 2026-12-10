@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/ui/dialogs_video_userpic.h"
 
+#include "caelestia/caelestia_streamer.h"
 #include "core/file_location.h"
 #include "data/data_file_origin.h"
 #include "data/data_peer.h"
@@ -41,6 +42,10 @@ void VideoUserpic::paintLeft(
 		int size,
 		bool paused) {
 	_lastSize = size;
+	if (Caelestia::Streamer::DemoMode()) {
+		_peer->paintUserpicLeft(p, view, x, y, w, size);
+		return;
+	}
 
 	const auto photoId = _peer->userpicPhotoId();
 	if (_videoPhotoId != photoId) {
@@ -166,7 +171,7 @@ void PaintUserpic(
 		int outerWidth,
 		int size,
 		bool paused) {
-	if (videoUserpic) {
+	if (videoUserpic && !Caelestia::Streamer::DemoMode()) {
 		videoUserpic->paintLeft(p, view, x, y, outerWidth, size, paused);
 	} else {
 		peer->paintUserpicLeft(p, view, x, y, outerWidth, size);

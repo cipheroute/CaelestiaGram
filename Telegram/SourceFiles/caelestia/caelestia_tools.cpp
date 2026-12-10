@@ -43,6 +43,7 @@
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QCryptographicHash>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
@@ -57,8 +58,10 @@
 #include <QtCore/QProcess>
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QUrl>
 #include <QtCore/QUuid>
 #include <QtGui/QClipboard>
+#include <QtGui/QDesktopServices>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QKeyEvent>
 #include <QtNetwork/QNetworkAccessManager>
@@ -503,6 +506,11 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			[=] { controller->showSettings(Settings::CaelestiaId()); },
 		},
 		{
+			Loc(u"Проверить обновления"_q, u"Check for updates"_q),
+			Loc(u"Проверить новые релизы CaelestiaGram на GitHub"_q, u"Check GitHub Releases for CaelestiaGram updates"_q),
+			[=] { CheckForUpdates(controller, true); },
+		},
+		{
 			Loc(u"Поиск по настройкам CaelestiaGram"_q, u"Search CaelestiaGram settings"_q),
 			Loc(u"Найти любой параметр CaelestiaGram"_q, u"Find any CaelestiaGram option"_q),
 			[=] { controller->showSettings(Settings::CaelestiaSearchId()); },
@@ -884,6 +892,33 @@ void StartBackgroundTools() {
 		cacheCleanupRepeatTimer.callEach(kCacheCleanupRepeatInterval);
 	});
 	cacheCleanupInitTimer.callOnce(kCacheCleanupInitialDelay);
+
+	if (const auto fileAutoUpdate = []() -> std::optional<bool> {
+			auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");
+			if (cfgHome.isEmpty()) {
+				cfgHome = QDir::homePath() + u"/.config"_q;
+			}
+			QFile f(cfgHome + u"/caelestiagram/updater.json"_q);
+			if (!f.open(QIODevice::ReadOnly)) {
+				return std::nullopt;
+			}
+			const auto doc = QJsonDocument::fromJson(f.readAll());
+			if (!doc.isObject() || !doc.object().contains(u"auto_update"_q)) {
+				return std::nullopt;
+			}
+			return doc.object().value(u"auto_update"_q).toBool(false);
+		}()) {
+		Config::Instance().setBool(u"auto_update"_q, *fileAutoUpdate);
+	}
+
+	static auto updateRepeatTimer = base::Timer([] {
+		CheckForUpdates(nullptr, false);
+	});
+	static auto updateInitTimer = base::Timer([] {
+		CheckForUpdates(nullptr, false);
+		updateRepeatTimer.callEach(crl::time(6) * 60 * 60 * 1000);
+	});
+	updateInitTimer.callOnce(crl::time(15000));
 }
 
 void ShowChannelFeedBox(not_null<Window::SessionController*> controller) {
@@ -1282,6 +1317,503 @@ void RunLocalWhisperTranscribe(
 		u"-c:a"_q,
 		u"pcm_s16le"_q,
 		tempWav,
+	});
+}
+
+namespace {
+
+constexpr auto kReleaseVersion = "1.0.0";
+constexpr auto kReleaseApiUrl = "https://api.github.com/repos/cipheroute/CaelestiaGram/releases/latest";
+
+[[nodiscard]] QString UpdaterConfigPath() {
+	auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");
+	if (cfgHome.isEmpty()) {
+		cfgHome = QDir::homePath() + u"/.config"_q;
+	}
+	return cfgHome + u"/caelestiagram/updater.json"_q;
+}
+
+void WriteUpdaterFileSetting(bool enabled) {
+	const auto path = UpdaterConfigPath();
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	auto file = QSaveFile(path);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return;
+	}
+	const auto doc = QJsonDocument(QJsonObject{
+		{ u"auto_update"_q, enabled },
+	});
+	file.write(doc.toJson(QJsonDocument::Indented));
+	file.commit();
+}
+
+[[nodiscard]] std::tuple<int, int, int> ParseSemVer(QString tag) {
+	tag = tag.trimmed();
+	if (tag.startsWith(u'v') || tag.startsWith(u'V')) {
+		tag = tag.mid(1);
+	}
+	const auto dash = tag.indexOf(u'-');
+	if (dash > 0) {
+		tag = tag.left(dash);
+	}
+	const auto parts = tag.split(u'.');
+	const auto at = [&](int idx) {
+		return (idx < parts.size()) ? parts[idx].toInt() : 0;
+	};
+	return { at(0), at(1), at(2) };
+}
+
+[[nodiscard]] QString SelfInstallDir() {
+	auto dataHome = qEnvironmentVariable("XDG_DATA_HOME");
+	if (dataHome.isEmpty()) {
+		dataHome = QDir::homePath() + u"/.local/share"_q;
+	}
+	return QDir(dataHome + u"/caelestiagram"_q).canonicalPath();
+}
+
+[[nodiscard]] QString RealBinaryPath() {
+	const auto appPath = QCoreApplication::applicationFilePath();
+	const auto canonical = QFileInfo(appPath).canonicalFilePath();
+	return canonical.isEmpty() ? appPath : canonical;
+}
+
+[[nodiscard]] bool IsSelfUpdatable() {
+	const auto binPath = RealBinaryPath();
+	const auto installDir = SelfInstallDir();
+	if (!installDir.isEmpty() && binPath.startsWith(installDir + u'/' )) {
+		return QFileInfo(installDir).isWritable();
+	}
+	const auto binDir = QFileInfo(binPath).absolutePath();
+	return !binPath.startsWith(u"/usr/"_q)
+		&& !binPath.startsWith(u"/opt/"_q)
+		&& QFileInfo(binDir).isWritable();
+}
+
+[[nodiscard]] QString FindExtractedFile(
+		const QString &dir,
+		const QString &name) {
+	QDirIterator it(
+		dir,
+		QStringList{ name },
+		QDir::Files | QDir::NoSymLinks,
+		QDirIterator::Subdirectories);
+	return it.hasNext() ? it.next() : QString();
+}
+
+void CopyDirFiles(const QString &srcDir, const QString &dstDir) {
+	QDir().mkpath(dstDir);
+	QDir src(srcDir);
+	for (const auto &entry : src.entryInfoList(
+			QDir::Files | QDir::NoDotAndDotDot)) {
+		const auto dstPath = dstDir + u'/' + entry.fileName();
+		QFile::remove(dstPath);
+		QFile::copy(entry.absoluteFilePath(), dstPath);
+	}
+}
+
+void ShowUpdateAvailableBox(
+		not_null<Window::SessionController*> controller,
+		const QString &latestTag,
+		const QString &htmlUrl,
+		const QString &changelog,
+		const QString &assetUrl,
+		const QString &assetName,
+		const QString &shaUrl) {
+	const auto weak = base::make_weak(controller.get());
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(
+			Loc(
+				u"Доступно обновление CaelestiaGram"_q,
+				u"CaelestiaGram update available"_q)));
+		box->setWidth(st::boxWideWidth);
+
+		const auto summary = Loc(
+			u"Текущая версия: v%1\nНовая версия: %2"_q,
+			u"Current version: v%1\nNew version: %2"_q)
+			.arg(QString::fromLatin1(kReleaseVersion), latestTag);
+		box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				rpl::single(summary),
+				st::boxLabel),
+			st::boxRowPadding);
+
+		if (!changelog.trimmed().isEmpty()) {
+			auto notes = changelog.trimmed();
+			if (notes.size() > 800) {
+				notes = notes.left(800) + u"..."_q;
+			}
+			box->addRow(
+				object_ptr<Ui::FlatLabel>(
+					box,
+					rpl::single(notes),
+					st::boxDividerLabel),
+				st::boxRowPadding + QMargins(0, 8, 0, 0));
+		}
+
+		const auto canSelfUpdate = IsSelfUpdatable() && !assetUrl.isEmpty();
+		const auto statusText = canSelfUpdate
+			? Loc(
+				u"Нажмите «Скачать и установить», чтобы обновить клиент и перезапустить его."_q,
+				u"Click “Download & install” to update and restart the client."_q)
+			: Loc(
+				u"Установлено системно или из исходников — обновите через AUR/пакетный менеджер или GitHub."_q,
+				u"Installed system-wide or from source — update via AUR/package manager or GitHub."_q);
+		const auto statusLabel = box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				rpl::single(statusText),
+				st::boxDividerLabel),
+			st::boxRowPadding + QMargins(0, 10, 0, 0));
+
+		const auto manager = Ui::CreateChild<QNetworkAccessManager>(box.get());
+		const auto downloading = std::make_shared<bool>(false);
+		const auto weakBox = base::make_weak(box.get());
+		const auto weakStatus = QPointer<Ui::FlatLabel>(statusLabel);
+
+		if (canSelfUpdate) {
+			box->addButton(
+				rpl::single(Loc(
+					u"Скачать и установить"_q,
+					u"Download & install"_q)),
+				[=] {
+					if (*downloading) {
+						return;
+					}
+					*downloading = true;
+
+					const auto startArchiveDownload = [=](const QString &expectedSha) {
+						const auto installDir = QFileInfo(RealBinaryPath()).absolutePath();
+						const auto updateDir = installDir + u"/.update"_q;
+						QDir().mkpath(updateDir);
+						const auto archivePath = updateDir + u'/' + assetName;
+						const auto saveFile = std::make_shared<QSaveFile>(archivePath);
+						if (!saveFile->open(QIODevice::WriteOnly)) {
+							*downloading = false;
+							if (weakStatus) {
+								weakStatus->setText(Loc(
+									u"Не удалось создать файл обновления"_q,
+									u"Failed to create update file"_q));
+							}
+							return;
+						}
+
+						if (weakStatus) {
+							weakStatus->setText(Loc(
+								u"Скачивание обновления..."_q,
+								u"Downloading update..."_q));
+						}
+
+						auto req = QNetworkRequest(QUrl(assetUrl));
+						req.setAttribute(
+							QNetworkRequest::RedirectPolicyAttribute,
+							QNetworkRequest::NoLessSafeRedirectPolicy);
+						req.setHeader(
+							QNetworkRequest::UserAgentHeader,
+							u"CaelestiaGram-Updater/1.0"_q);
+
+						const auto reply = manager->get(req);
+						QObject::connect(
+							reply,
+							&QNetworkReply::downloadProgress,
+							[=](qint64 got, qint64 total) {
+								if (!weakStatus) {
+									return;
+								}
+								if (total > 0) {
+									const auto pct = int((got * 100) / total);
+									weakStatus->setText(Loc(
+										u"Скачивание: %1%"_q,
+										u"Downloading: %1%"_q).arg(pct));
+								} else {
+									weakStatus->setText(Loc(
+										u"Скачивание: %1 МБ"_q,
+										u"Downloading: %1 MB"_q).arg(got / (1024 * 1024)));
+								}
+							});
+						QObject::connect(reply, &QNetworkReply::finished, [=] {
+							saveFile->write(reply->readAll());
+							const auto ok = (reply->error() == QNetworkReply::NoError)
+								&& saveFile->commit();
+							const auto err = reply->errorString();
+							reply->deleteLater();
+							if (!ok) {
+								saveFile->cancelWriting();
+								*downloading = false;
+								if (weakStatus) {
+									weakStatus->setText(Loc(
+										u"Ошибка загрузки: %1"_q,
+										u"Download failed: %1"_q).arg(err));
+								}
+								return;
+							}
+
+							if (!expectedSha.isEmpty()) {
+								QFile checkFile(archivePath);
+								if (!checkFile.open(QIODevice::ReadOnly)) {
+									*downloading = false;
+									return;
+								}
+								QCryptographicHash hash(QCryptographicHash::Sha256);
+								hash.addData(&checkFile);
+								const auto actualSha = QString::fromLatin1(
+									hash.result().toHex()).toLower();
+								if (actualSha != expectedSha.toLower()) {
+									QFile::remove(archivePath);
+									*downloading = false;
+									if (weakStatus) {
+										weakStatus->setText(Loc(
+											u"Ошибка проверки SHA-256! Установка отменена."_q,
+											u"SHA-256 verification failed! Update aborted."_q));
+									}
+									return;
+								}
+							}
+
+							if (weakStatus) {
+								weakStatus->setText(Loc(
+									u"Распаковка и установка..."_q,
+									u"Extracting and installing..."_q));
+							}
+
+							const auto stageDir = updateDir + u"/stage"_q;
+							QDir(stageDir).removeRecursively();
+							QDir().mkpath(stageDir);
+
+							const auto tar = new QProcess();
+							QObject::connect(
+								tar,
+								&QProcess::finished,
+								[=](int code, QProcess::ExitStatus st) {
+									tar->deleteLater();
+									if (st != QProcess::NormalExit || code != 0) {
+										QDir(updateDir).removeRecursively();
+										*downloading = false;
+										if (weakStatus) {
+											weakStatus->setText(Loc(
+												u"Ошибка распаковки архива"_q,
+												u"Failed to extract archive"_q));
+										}
+										return;
+									}
+									const auto newBin = FindExtractedFile(
+										stageDir,
+										u"caelestia-gram"_q);
+									if (newBin.isEmpty()) {
+										QDir(updateDir).removeRecursively();
+										*downloading = false;
+										if (weakStatus) {
+											weakStatus->setText(Loc(
+												u"В архиве не найден бинарник caelestia-gram"_q,
+												u"caelestia-gram binary not found in archive"_q));
+										}
+										return;
+									}
+									const auto newLibDir = QFileInfo(newBin).absolutePath() + u"/lib"_q;
+									if (QDir(newLibDir).exists()) {
+										CopyDirFiles(newLibDir, installDir + u"/lib"_q);
+									}
+									const auto targetBin = RealBinaryPath();
+									const auto stagedBin = targetBin + u".new"_q;
+									QFile::remove(stagedBin);
+									if (!QFile::copy(newBin, stagedBin)) {
+										QDir(updateDir).removeRecursively();
+										*downloading = false;
+										if (weakStatus) {
+											weakStatus->setText(Loc(
+												u"Не удалось записать новый бинарник"_q,
+												u"Failed to write updated binary"_q));
+										}
+										return;
+									}
+									QFile::setPermissions(
+										stagedBin,
+										QFileDevice::ReadOwner
+											| QFileDevice::WriteOwner
+											| QFileDevice::ExeOwner
+											| QFileDevice::ReadGroup
+											| QFileDevice::ExeGroup
+											| QFileDevice::ReadOther
+											| QFileDevice::ExeOther);
+									QFile::remove(targetBin);
+									QFile::rename(stagedBin, targetBin);
+									QDir(updateDir).removeRecursively();
+									QProcess::startDetached(targetBin, {});
+									Core::Quit();
+								});
+							tar->start(u"tar"_q, {
+								u"--zstd"_q,
+								u"-xf"_q,
+								archivePath,
+								u"-C"_q,
+								stageDir,
+							});
+						});
+					};
+
+					if (shaUrl.isEmpty()) {
+						startArchiveDownload(QString());
+						return;
+					}
+					if (weakStatus) {
+						weakStatus->setText(Loc(
+							u"Проверка контрольной суммы..."_q,
+							u"Fetching checksums..."_q));
+					}
+					auto shaReq = QNetworkRequest(QUrl(shaUrl));
+					shaReq.setAttribute(
+						QNetworkRequest::RedirectPolicyAttribute,
+						QNetworkRequest::NoLessSafeRedirectPolicy);
+					shaReq.setHeader(
+						QNetworkRequest::UserAgentHeader,
+						u"CaelestiaGram-Updater/1.0"_q);
+					const auto shaReply = manager->get(shaReq);
+					QObject::connect(shaReply, &QNetworkReply::finished, [=] {
+						const auto data = QString::fromUtf8(shaReply->readAll());
+						shaReply->deleteLater();
+						QString expected;
+						for (const auto &line : data.split(u'\n', Qt::SkipEmptyParts)) {
+							const auto trimmed = line.trimmed();
+							if (trimmed.endsWith(assetName)) {
+								expected = trimmed.section(u' ', 0, 0).trimmed();
+								break;
+							}
+						}
+						startArchiveDownload(expected);
+					});
+				});
+		}
+
+		box->addLeftButton(
+			rpl::single(Loc(u"Открыть на GitHub"_q, u"Open on GitHub"_q)),
+			[=] {
+				QDesktopServices::openUrl(QUrl(htmlUrl));
+			});
+		box->addButton(
+			rpl::single(Loc(u"Позже"_q, u"Later"_q)),
+			[=] {
+				if (weakBox) {
+					weakBox->closeBox();
+				}
+			});
+	}));
+}
+
+} // namespace
+
+QString ReleaseVersion() {
+	return QString::fromLatin1(kReleaseVersion);
+}
+
+bool AutoUpdateEnabled() {
+	return Bool(u"auto_update"_q, false);
+}
+
+void SetAutoUpdateEnabled(bool enabled) {
+	Config::Instance().setBool(u"auto_update"_q, enabled);
+	WriteUpdaterFileSetting(enabled);
+}
+
+void CheckForUpdates(
+		Window::SessionController *controller,
+		bool manual) {
+	if (!manual && (!AutoUpdateEnabled() || Streamer::DemoMode())) {
+		return;
+	}
+	static auto inFlight = false;
+	if (inFlight) {
+		return;
+	}
+	inFlight = true;
+
+	const auto weakController = base::make_weak(controller);
+	const auto manager = new QNetworkAccessManager();
+	auto req = QNetworkRequest(QUrl(QString::fromLatin1(kReleaseApiUrl)));
+	req.setAttribute(
+		QNetworkRequest::RedirectPolicyAttribute,
+		QNetworkRequest::NoLessSafeRedirectPolicy);
+	req.setHeader(
+		QNetworkRequest::UserAgentHeader,
+		u"CaelestiaGram-Updater/1.0"_q);
+	req.setRawHeader("Accept", "application/vnd.github+json");
+
+	const auto reply = manager->get(req);
+	QObject::connect(reply, &QNetworkReply::finished, [=] {
+		inFlight = false;
+		const auto error = reply->error();
+		const auto errorStr = reply->errorString();
+		const auto payload = reply->readAll();
+		reply->deleteLater();
+		manager->deleteLater();
+
+		const auto resolveController = [&]() -> Window::SessionController* {
+			if (const auto s = weakController.get()) {
+				return s;
+			}
+			if (const auto w = Core::App().activeWindow()) {
+				return w->sessionController();
+			}
+			return nullptr;
+		};
+
+		if (error != QNetworkReply::NoError) {
+			if (manual) {
+				if (const auto c = resolveController()) {
+					c->showToast(Loc(
+						u"Не удалось проверить обновления: %1"_q,
+						u"Update check failed: %1"_q).arg(errorStr));
+				}
+			}
+			return;
+		}
+
+		const auto doc = QJsonDocument::fromJson(payload);
+		if (!doc.isObject()) {
+			return;
+		}
+		const auto obj = doc.object();
+		const auto tag = obj.value(u"tag_name"_q).toString().trimmed();
+		if (tag.isEmpty()
+			|| ParseSemVer(tag) <= ParseSemVer(ReleaseVersion())) {
+			if (manual) {
+				if (const auto c = resolveController()) {
+					c->showToast(Loc(
+						u"У вас актуальная версия CaelestiaGram v%1"_q,
+						u"CaelestiaGram v%1 is up to date"_q).arg(ReleaseVersion()));
+				}
+			}
+			return;
+		}
+
+		const auto htmlUrl = obj.value(u"html_url"_q).toString(
+			u"https://github.com/cipheroute/CaelestiaGram/releases/latest"_q);
+		const auto changelog = obj.value(u"body"_q).toString();
+
+		QString assetUrl;
+		QString assetName;
+		QString shaUrl;
+		for (const auto &val : obj.value(u"assets"_q).toArray()) {
+			const auto asset = val.toObject();
+			const auto name = asset.value(u"name"_q).toString();
+			const auto url = asset.value(u"browser_download_url"_q).toString();
+			if (name.endsWith(u".tar.zst"_q) && name.contains(u"linux-x86_64"_q)) {
+				assetName = name;
+				assetUrl = url;
+			} else if (name == u"SHA256SUMS"_q) {
+				shaUrl = url;
+			}
+		}
+
+		if (const auto c = resolveController()) {
+			ShowUpdateAvailableBox(
+				c,
+				tag,
+				htmlUrl,
+				changelog,
+				assetUrl,
+				assetName,
+				shaUrl);
+		}
 	});
 }
 

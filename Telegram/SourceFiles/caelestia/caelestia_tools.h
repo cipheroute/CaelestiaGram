@@ -47,4 +47,11 @@ void RunLocalWhisperTranscribe(
 	not_null<Window::SessionController*> controller,
 	not_null<HistoryItem*> item);
 
+[[nodiscard]] QString ReleaseVersion();
+[[nodiscard]] bool AutoUpdateEnabled();
+void SetAutoUpdateEnabled(bool enabled);
+void CheckForUpdates(
+	Window::SessionController *controller,
+	bool manual = false);
+
 } // namespace Caelestia

@@ -79,3 +79,4 @@ build/
 /build-dev/
 /libexec/
 /.agents/rules/
+/dist/

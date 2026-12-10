@@ -24,6 +24,7 @@
   <a href="#возможности">Возможности</a> ·
   <a href="#скриншоты">Скриншоты</a> ·
   <a href="#совместимость">Совместимость</a> ·
+  <a href="#установка-linux">Установка</a> ·
   <a href="#сборка-из-исходников-linux">Сборка</a> ·
   <a href="#вдохновение-и-благодарности">Благодарности</a> ·
   <a href="#лицензия">Лицензия</a>
@@ -112,6 +113,41 @@
 - **Hyprland (Wayland):** основная среда разработки — активно тестируется и гарантированно работает плавно.
 - **Caelestia Shell (опционально):** клиент работает как **с**, так и **без** установленного Caelestia Shell. При наличии оболочки палитра Material Design 3 автоматически подхватывается из `~/.local/state/caelestia/scheme.json`; без неё CaelestiaGram работает автономно со встроенными палитрами.
 - **Другие WM / DE (Sway, KDE, GNOME, X11):** технически поддерживаются базовым стеком Qt6 / Telegram Desktop, но активно не тестировались — баг-репорты и PR приветствуются.
+
+---
+
+## Установка (Linux)
+
+### Быстрая установка (готовый бинарник)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash
+```
+
+Во время установки скрипт спросит, включать ли **автоматическую проверку обновлений** с GitHub Releases (`[Y/n]`). Поведение можно задать флагами или переключить в любой момент в **Настройки → CaelestiaGram → Система, резервные копии и IPC**:
+
+```bash
+# Установить с включённой автопроверкой обновлений
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --autoupdate
+
+# Установить без автообновлений (клиент не делает фоновых запросов)
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --no-autoupdate
+
+# Собрать и установить локально из исходников
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --from-source
+
+# Удалить клиент (папка с аккаунтом Telegram tdata не затрагивается)
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --uninstall
+```
+
+Перед установкой каждого обновления клиент проверяет контрольную сумму по `SHA256SUMS`.
+
+### Arch Linux (PKGBUILD)
+
+```bash
+cd packaging/arch
+makepkg -si
+```
 
 ---
 

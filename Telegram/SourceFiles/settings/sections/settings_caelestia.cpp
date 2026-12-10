@@ -3004,6 +3004,52 @@ void BuildSystemContent(SectionBuilder &builder) {
 
 	builder.addSkip();
 	builder.addSubsectionTitle({
+		.id = u"caelestia/system-updates"_q,
+		.title = rpl::single(Loc(u"Обновления"_q, u"Updates"_q)),
+		.keywords = { u"update"_q, u"autoupdate"_q, u"release"_q, u"обновление"_q },
+	});
+
+	if (const auto autoUpdateBtn = builder.addButton({
+			.id = u"caelestia/auto-update"_q,
+			.title = rpl::single(Loc(
+				u"Автоматическая проверка обновлений"_q,
+				u"Automatic update checks"_q)),
+			.st = &st::settingsButtonNoIcon,
+			.toggled = Caelestia::Config::Instance().boolChanges(
+				u"auto_update"_q,
+				false),
+			.keywords = { u"update"_q, u"auto"_q, u"обновление"_q },
+		})) {
+		autoUpdateBtn->finishAnimating();
+		autoUpdateBtn->toggledChanges(
+		) | rpl::filter([](bool on) {
+			return on != Caelestia::AutoUpdateEnabled();
+		}) | rpl::on_next([](bool on) {
+			Caelestia::SetAutoUpdateEnabled(on);
+		}, autoUpdateBtn->lifetime());
+	}
+
+	builder.addButton({
+		.id = u"caelestia/check-updates"_q,
+		.title = rpl::single(Loc(
+			u"Проверить обновления сейчас"_q,
+			u"Check for updates now"_q)),
+		.st = &st::settingsButtonNoIcon,
+		.label = rpl::single(u"v"_q + Caelestia::ReleaseVersion()),
+		.onClick = [controller] {
+			Caelestia::CheckForUpdates(controller, true);
+		},
+		.keywords = { u"update"_q, u"check"_q, u"version"_q, u"обновление"_q },
+	});
+
+	builder.addDividerText(rpl::single(Loc(
+		u"Проверяет релизы на GitHub с проверкой SHA-256. Если выключено — клиент не обращается к серверу обновлений."_q,
+		u"Checks GitHub Releases with SHA-256 verification. When disabled, no update requests are made."_q)));
+
+	builder.addSkip();
+	builder.addDivider();
+	builder.addSkip();
+	builder.addSubsectionTitle({
 		.id = u"caelestia/system-notif"_q,
 		.title = rpl::single(Loc(u"Уведомления и интеграция"_q, u"Notifications & integration"_q)),
 		.keywords = { u"notification"_q, u"sound"_q, u"ipc"_q, u"hyprland"_q },

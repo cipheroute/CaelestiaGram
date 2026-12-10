@@ -1,0 +1,72 @@
+# Maintainer: cipheroute <https://github.com/cipheroute>
+pkgname=caelestiagram-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Fast, expressive Material Design 3 Telegram desktop client for Linux"
+arch=('x86_64')
+url="https://github.com/cipheroute/CaelestiaGram"
+license=('GPL-3.0-or-later')
+provides=('caelestiagram')
+conflicts=('caelestiagram')
+depends=(
+  'abseil-cpp'
+  'cairo'
+  'ffmpeg'
+  'hunspell'
+  'kcoreaddons'
+  'libavif'
+  'libdispatch'
+  'libfido2'
+  'libheif'
+  'libjxl'
+  'libpipewire'
+  'libsrtp'
+  'libvpx'
+  'lz4'
+  'minizip'
+  'openal'
+  'openh264'
+  'openssl'
+  'opus'
+  'pango'
+  'qrcodegencpp-cmake'
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-svg'
+  'qt6-wayland'
+  'rnnoise'
+  'xxhash'
+  'zlib'
+  'zstd'
+)
+optdepends=(
+  'caelestia-shell: automatic Material Design 3 palette sync'
+  'ollama: local on-device AI features'
+)
+source=("CaelestiaGram-v${pkgver}-linux-x86_64.tar.zst::${url}/releases/download/v${pkgver}/CaelestiaGram-v${pkgver}-linux-x86_64.tar.zst")
+sha256sums=('SKIP')
+
+package() {
+  local _src="${srcdir}/CaelestiaGram-v${pkgver}-linux-x86_64"
+
+  install -Dm755 "${_src}/caelestia-gram" "${pkgdir}/usr/lib/caelestiagram/caelestia-gram"
+  if [ -d "${_src}/lib" ]; then
+    install -d "${pkgdir}/usr/lib/caelestiagram/lib"
+    cp -a "${_src}/lib/." "${pkgdir}/usr/lib/caelestiagram/lib/"
+  fi
+
+  install -dm755 "${pkgdir}/usr/bin"
+  cat > "${pkgdir}/usr/bin/caelestia-gram" <<'EOF'
+#!/bin/sh
+if [ -d /usr/lib/caelestiagram/lib ]; then
+  export LD_LIBRARY_PATH="/usr/lib/caelestiagram/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+exec /usr/lib/caelestiagram/caelestia-gram "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/caelestia-gram"
+
+  install -Dm644 "${_src}/caelestiagram.desktop" "${pkgdir}/usr/share/applications/caelestiagram.desktop"
+  install -Dm644 "${_src}/caelestiagram.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/caelestiagram.svg"
+  install -Dm644 "${_src}/caelestiagram.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/caelestiagram.png"
+  install -Dm644 "${_src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

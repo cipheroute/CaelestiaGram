@@ -24,6 +24,7 @@
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#compatibility">Compatibility</a> ·
+  <a href="#installation-linux">Installation</a> ·
   <a href="#building-from-source-linux">Building</a> ·
   <a href="#inspiration--credits">Credits</a> ·
   <a href="#license">License</a>
@@ -112,6 +113,41 @@
 - **Hyprland (Wayland):** Primary development environment — actively tested and verified to work smoothly.
 - **Caelestia Shell (Optional):** Works both **with** and **without** Caelestia Shell installed. When present, dynamic Material Design 3 palettes are picked up automatically from `~/.local/state/caelestia/scheme.json`; without it, CaelestiaGram runs standalone with built-in palettes.
 - **Other WMs / DEs (Sway, KDE, GNOME, X11):** Technically supported by the underlying Qt6 / Telegram Desktop stack, but not actively tested — bug reports and PRs are welcome.
+
+---
+
+## Installation (Linux)
+
+### Quick install (prebuilt binary)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash
+```
+
+During installation, the script asks whether to enable **automatic update checks** from GitHub Releases (`[Y/n]`). You can also set it non-interactively or toggle it anytime in **Settings → CaelestiaGram → System, backups & IPC**:
+
+```bash
+# Enable automatic update checks without prompting
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --autoupdate
+
+# Disable automatic update checks (zero background update requests)
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --no-autoupdate
+
+# Build and install directly from source
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --from-source
+
+# Uninstall (keeps your Telegram tdata account folder untouched)
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --uninstall
+```
+
+All downloaded updates are verified against `SHA256SUMS` before replacing the binary.
+
+### Arch Linux (PKGBUILD)
+
+```bash
+cd packaging/arch
+makepkg -si
+```
 
 ---
 

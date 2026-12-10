@@ -72,6 +72,7 @@ if [ "$FORCE_CONFIGURE" = "1" ] || [ ! -f "$BUILD_DIR/build.ninja" ]; then
     else
         EXTRA_CMAKE_ARGS+=(
             "-DCMAKE_BUILD_TYPE=Release"
+            "-DDESKTOP_APP_ENABLE_LTO=OFF"
         )
     fi
 

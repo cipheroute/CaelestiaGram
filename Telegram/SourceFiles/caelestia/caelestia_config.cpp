@@ -118,6 +118,7 @@ constexpr auto kSaveDelay = crl::time(300);
 		{ u"right_click_outgoing"_q, 5 },
 		{ u"select_service"_q, true },
 		{ u"hide_copy_toast"_q, false },
+		{ u"auto_update"_q, false },
 		{ u"gif_bot"_q, QString() },
 		{ u"menu_copy_photo"_q, true },
 		{ u"menu_save"_q, true },

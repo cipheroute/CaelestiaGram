@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=CaelestiaGram
+GenericName=Telegram Client
+Comment=Expressive Material Design 3 Telegram desktop client
+Exec=caelestia-gram -- %u
+Icon=caelestiagram
+Terminal=false
+StartupNotify=true
+StartupWMClass=caelestia-gram
+Type=Application
+Categories=Chat;Network;InstantMessaging;Qt;
+MimeType=x-scheme-handler/tg;x-scheme-handler/tonsite;
+Keywords=tg;chat;im;messaging;messenger;telegram;caelestia;
+X-Purism-FormFactor=Workstation;Mobile;

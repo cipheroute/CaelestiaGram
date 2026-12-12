@@ -1346,7 +1346,7 @@ void RunLocalWhisperTranscribe(
 namespace {
 
 constexpr auto kReleaseApiUrl = "https://api.github.com/repos/cipheroute/CaelestiaGram/releases/latest";
-constexpr auto kCaelestiaPatchRevision = 1;
+constexpr auto kCaelestiaPatchRevision = 2;
 
 [[nodiscard]] QString UpdaterConfigPath() {
 	auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");

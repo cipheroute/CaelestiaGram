@@ -41,6 +41,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_media_player.h"
 
+#include <cmath>
+
 namespace Media {
 namespace Player {
 
@@ -433,11 +435,29 @@ void Widget::updateControlsGeometry() {
 
 	updatePlayPrevNextPositions();
 
-	_playbackSlider->setGeometry(
-		0,
-		height() - st::mediaPlayerPlayback.fullWidth,
-		width(),
-		st::mediaPlayerPlayback.fullWidth);
+	const auto sliderH = st::mediaPlayerPlayback.fullWidth;
+	if (anim::ExpressiveEnabled()) {
+		const auto insetX = style::ConvertScale(8);
+		const auto insetY = style::ConvertScale(3);
+		const auto cardH = std::max(0, st::mediaPlayerHeight - insetY * 2);
+		const auto r = int(std::ceil(std::min(
+			float64(style::ConvertScale(14)),
+			cardH / 2.0)));
+		const auto sliderInsetX = insetX + r;
+		const auto sliderW = std::max(0, width() - sliderInsetX * 2);
+		const auto cardBottom = st::mediaPlayerHeight - insetY;
+		_playbackSlider->setGeometry(
+			sliderInsetX,
+			cardBottom - sliderH / 2,
+			sliderW,
+			sliderH);
+	} else {
+		_playbackSlider->setGeometry(
+			0,
+			height() - sliderH,
+			width(),
+			sliderH);
+	}
 
 	updateDropdownsGeometry();
 }

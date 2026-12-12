@@ -804,6 +804,7 @@ void EditFilterBox(
 		tr::lng_filters_add_chats(),
 		st::settingsButtonActive,
 		{ &st::settingsIconAdd, IconType::Round, &st::windowBgActive });
+	Ui::AddSkip(content, style::ConvertScale(6));
 
 	const auto include = SetupChatsPreview(
 		content,
@@ -831,6 +832,7 @@ void EditFilterBox(
 		tr::lng_filters_remove_chats(),
 		st::settingsButtonActive,
 		{ &st::settingsIconRemove, IconType::Round, &st::windowBgActive });
+	Ui::AddSkip(excludeInner, style::ConvertScale(6));
 
 	const auto exclude = SetupChatsPreview(
 		excludeInner,

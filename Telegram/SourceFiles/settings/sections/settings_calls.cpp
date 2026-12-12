@@ -121,9 +121,19 @@ void InitCaptureButton(
 		object_ptr<Ui::LevelMeter>(
 			container,
 			st::defaultLevelMeter),
-		st::settingsLevelMeterPadding);
+		anim::ExpressiveEnabled()
+			? style::margins(
+				style::ConvertScale(14),
+				style::ConvertScale(6),
+				style::ConvertScale(14),
+				style::ConvertScale(8))
+			: st::settingsLevelMeterPadding);
 	const auto state = level->lifetime().make_state<LevelState>();
-	level->resize(QSize(0, st::defaultLevelMeter.height));
+	level->resize(QSize(
+		0,
+		anim::ExpressiveEnabled()
+			? style::ConvertScale(34)
+			: st::defaultLevelMeter.height));
 
 	state->timer.setCallback([=] {
 		level->animateTo(

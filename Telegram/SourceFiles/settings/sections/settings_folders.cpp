@@ -308,11 +308,88 @@ void FilterRowButton::paintEvent(QPaintEvent *e) {
 	auto p = Painter(this);
 
 	const auto over = isOver() || isDown();
-	if (_state == State::Normal) {
-		if (over) {
-			p.fillRect(e->rect(), st::windowBgOver);
+	if (anim::ExpressiveEnabled()) {
+		const auto insetX = float64(style::ConvertScale(14));
+		const auto insetY = float64(style::ConvertScale(1));
+		const auto cardRect = QRectF(rect()).marginsRemoved(
+			QMarginsF(insetX, insetY, insetX, insetY));
+		if (cardRect.width() > 2. && cardRect.height() > 2.) {
+			auto prevAdjacent = false;
+			auto nextAdjacent = false;
+			if (const auto parent = parentWidget()) {
+				const auto myTop = y();
+				const auto myBottom = myTop + height();
+				const auto gap = style::ConvertScale(6);
+				for (const auto child : parent->children()) {
+					const auto sib = dynamic_cast<const FilterRowButton*>(child);
+					if (!sib || sib == this || sib->isHidden()) {
+						continue;
+					}
+					const auto sibTop = sib->y();
+					const auto sibBottom = sibTop + sib->height();
+					if (std::abs(sibBottom - myTop) <= gap) {
+						prevAdjacent = true;
+					}
+					if (std::abs(myBottom - sibTop) <= gap) {
+						nextAdjacent = true;
+					}
+				}
+			}
+			const auto outerR = float64(style::ConvertScale(18));
+			const auto innerR = float64(style::ConvertScale(4));
+			const auto topR = prevAdjacent ? innerR : outerR;
+			const auto bottomR = nextAdjacent ? innerR : outerR;
+			const auto maxHalfW = cardRect.width() / 2.;
+			auto rTop = std::clamp(topR, 0., maxHalfW);
+			auto rBot = std::clamp(bottomR, 0., maxHalfW);
+			if (rTop + rBot > cardRect.height() && (rTop + rBot) > 0.) {
+				const auto s = cardRect.height() / (rTop + rBot);
+				rTop *= s;
+				rBot *= s;
+			}
+			QPainterPath path;
+			path.moveTo(cardRect.left() + rTop, cardRect.top());
+			path.lineTo(cardRect.right() - rTop, cardRect.top());
+			if (rTop > 0.) {
+				path.arcTo(cardRect.right() - 2. * rTop, cardRect.top(), 2. * rTop, 2. * rTop, 90., -90.);
+			}
+			path.lineTo(cardRect.right(), cardRect.bottom() - rBot);
+			if (rBot > 0.) {
+				path.arcTo(cardRect.right() - 2. * rBot, cardRect.bottom() - 2. * rBot, 2. * rBot, 2. * rBot, 0., -90.);
+			}
+			path.lineTo(cardRect.left() + rBot, cardRect.bottom());
+			if (rBot > 0.) {
+				path.arcTo(cardRect.left(), cardRect.bottom() - 2. * rBot, 2. * rBot, 2. * rBot, 270., -90.);
+			}
+			path.lineTo(cardRect.left(), cardRect.top() + rTop);
+			if (rTop > 0.) {
+				path.arcTo(cardRect.left(), cardRect.top(), 2. * rTop, 2. * rTop, 180., -90.);
+			}
+			path.closeSubpath();
+
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			const auto cardBg = (_state == State::Normal && over)
+				? st::windowBgOver->c
+				: anim::color(st::boxBg->c, st::windowBgOver->c, 0.48);
+			p.setBrush(cardBg);
+			p.drawPath(path);
+			if (_state == State::Normal) {
+				p.save();
+				p.setClipPath(path, p.hasClipping() ? Qt::IntersectClip : Qt::ReplaceClip);
+				RippleButton::paintRipple(p, 0, 0);
+				p.restore();
+			}
 		}
-		RippleButton::paintRipple(p, 0, 0);
+	}
+
+	if (_state == State::Normal) {
+		if (!anim::ExpressiveEnabled()) {
+			if (over) {
+				p.fillRect(e->rect(), st::windowBgOver);
+			}
+			RippleButton::paintRipple(p, 0, 0);
+		}
 
 		if (_colorIndex) {
 			p.setPen(Qt::NoPen);
@@ -603,6 +680,7 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 		j->button->updateCount(j->filter);
 	}, container->lifetime());
 
+	Ui::AddSkip(container, style::ConvertScale(10));
 	const auto createButton = AddButtonWithIcon(
 		container,
 		tr::lng_filters_create(),

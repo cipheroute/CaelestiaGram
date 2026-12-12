@@ -299,18 +299,22 @@ void FilledSlider::paintEvent(QPaintEvent *e) {
 		const auto wavyActive = (value > 0.002 && value < 0.998);
 		EnsureWavySliderTicker(this, wavyActive);
 
-		const auto strokeW = std::max(
+		const auto strokeW = std::clamp(
 			lineWidth,
-			float64(style::ConvertScale(3)));
+			float64(style::ConvertScaleExact(2.2)),
+			float64(style::ConvertScaleExact(3.5)));
 		const auto trackY = std::clamp(
-			height() - std::max(lineWidth, float64(style::ConvertScale(6))) / 2.0
-				- style::ConvertScale(1),
+			height() / 2.0,
 			strokeW / 2.0,
 			height() - strokeW / 2.0);
+		const auto trackFrom = from + strokeW / 2.0;
+		const auto trackEnd = end - strokeW / 2.0;
+		const auto trackSpan = std::max(0.0, trackEnd - trackFrom);
+		const auto trackMid = trackFrom + value * trackSpan;
 		const auto gap = float64(style::ConvertScale(4));
-		const auto inactiveStart = mid + ((mid - from > 0.5) ? gap : 0.0);
+		const auto inactiveStart = trackMid + ((trackMid - trackFrom > 0.5) ? gap : 0.0);
 
-		if (end > inactiveStart + strokeW * 0.5) {
+		if (trackEnd > inactiveStart + strokeW * 0.5) {
 			p.setOpacity(masterOpacity * std::max(0.35, over));
 			p.setPen(Qt::NoPen);
 			p.setBrush(_st.inactiveFg);
@@ -318,24 +322,24 @@ void FilledSlider::paintEvent(QPaintEvent *e) {
 				QRectF(
 					inactiveStart,
 					trackY - strokeW / 2.0,
-					end - inactiveStart,
+					trackEnd - inactiveStart,
 					strokeW),
 				strokeW / 2.0,
 				strokeW / 2.0);
 
-			if (end - inactiveStart > strokeW * 2.0) {
+			if (trackEnd - inactiveStart > strokeW * 2.0) {
 				p.setOpacity(masterOpacity);
 				p.setBrush(activeColor);
 				p.drawEllipse(
-					QPointF(end - strokeW / 2.0, trackY),
+					QPointF(trackEnd - strokeW / 2.0, trackY),
 					strokeW / 2.0,
 					strokeW / 2.0);
 			}
 		}
 
-		if (mid - from > 0.5) {
+		if (trackMid - trackFrom > 0.5) {
 			p.setOpacity(masterOpacity);
-			const auto activeLen = mid - from;
+			const auto activeLen = trackMid - trackFrom;
 			const auto wavelength = float64(style::ConvertScale(24));
 			const auto maxAmp = std::min(
 				float64(style::ConvertScale(2.0)) + over * style::ConvertScale(0.6),
@@ -347,8 +351,8 @@ void FilledSlider::paintEvent(QPaintEvent *e) {
 			wavePath.reserve(steps + 1);
 			for (auto i = 0; i <= steps; ++i) {
 				const auto t = float64(i) / float64(steps);
-				const auto x = from + activeLen * t;
-				const auto distEdge = std::min(x - from, mid - x);
+				const auto x = trackFrom + activeLen * t;
+				const auto distEdge = std::min(x - trackFrom, trackMid - x);
 				const auto taper = std::clamp(
 					distEdge / float64(style::ConvertScale(10)),
 					0.0,
@@ -356,7 +360,7 @@ void FilledSlider::paintEvent(QPaintEvent *e) {
 				const auto y = trackY
 					+ maxAmp
 						* taper
-						* std::sin((x - from) * (2.0 * M_PI / wavelength) - phase);
+						* std::sin((x - trackFrom) * (2.0 * M_PI / wavelength) - phase);
 				if (i == 0) {
 					wavePath.moveTo(x, y);
 				} else {

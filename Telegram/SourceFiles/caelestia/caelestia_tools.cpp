@@ -1,5 +1,6 @@
 #include "caelestia/caelestia_tools.h"
 
+#include "base/call_delayed.h"
 #include "base/timer.h"
 #include "base/unixtime.h"
 #include "caelestia/caelestia_ai.h"
@@ -899,13 +900,10 @@ void StartBackgroundTools() {
 		scheduleIpc();
 	}, *(new rpl::lifetime()));
 
-	WriteIpcStatus();
-
 	static auto dndTimer = base::Timer([] {
 		UpdateSystemDndAsync();
 	});
 	dndTimer.callEach(kSystemDndCheckInterval);
-	UpdateSystemDndAsync();
 
 	static auto cacheCleanupRepeatTimer = base::Timer([] {
 		CleanupOldCache();
@@ -916,23 +914,30 @@ void StartBackgroundTools() {
 	});
 	cacheCleanupInitTimer.callOnce(kCacheCleanupInitialDelay);
 
-	if (const auto fileAutoUpdate = []() -> std::optional<bool> {
-			auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");
-			if (cfgHome.isEmpty()) {
-				cfgHome = QDir::homePath() + u"/.config"_q;
-			}
-			QFile f(cfgHome + u"/caelestiagram/updater.json"_q);
-			if (!f.open(QIODevice::ReadOnly)) {
-				return std::nullopt;
-			}
-			const auto doc = QJsonDocument::fromJson(f.readAll());
-			if (!doc.isObject() || !doc.object().contains(u"auto_update"_q)) {
-				return std::nullopt;
-			}
-			return doc.object().value(u"auto_update"_q).toBool(false);
-		}()) {
-		Config::Instance().setBool(u"auto_update"_q, *fileAutoUpdate);
-	}
+	base::call_delayed(1500, [] {
+		if (Core::Quitting() || !Core::IsAppLaunched()) {
+			return;
+		}
+		WriteIpcStatus();
+		UpdateSystemDndAsync();
+		if (const auto fileAutoUpdate = []() -> std::optional<bool> {
+				auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");
+				if (cfgHome.isEmpty()) {
+					cfgHome = QDir::homePath() + u"/.config"_q;
+				}
+				QFile f(cfgHome + u"/caelestiagram/updater.json"_q);
+				if (!f.open(QIODevice::ReadOnly)) {
+					return std::nullopt;
+				}
+				const auto doc = QJsonDocument::fromJson(f.readAll());
+				if (!doc.isObject() || !doc.object().contains(u"auto_update"_q)) {
+					return std::nullopt;
+				}
+				return doc.object().value(u"auto_update"_q).toBool(false);
+			}()) {
+			Config::Instance().setBool(u"auto_update"_q, *fileAutoUpdate);
+		}
+	});
 
 	static auto updateRepeatTimer = base::Timer([] {
 		CheckForUpdates(nullptr, false);

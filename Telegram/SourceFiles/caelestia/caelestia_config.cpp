@@ -1,6 +1,7 @@
 #include "caelestia/caelestia_config.h"
 
 #include "base/flat_set.h"
+#include "lang/lang_instance.h"
 #include "ui/text/text_entity.h"
 
 #include <QtCore/QCryptographicHash>
@@ -209,6 +210,8 @@ constexpr auto kSaveDelay = crl::time(300);
 		{ u"streamer_hypr_monitor"_q, QString() },
 		{ u"streamer_hypr_workspace"_q, QString() },
 		{ u"whisper_model"_q, u"ggml-base.bin"_q },
+		{ u"caelestia_language"_q, 0 },
+		{ u"panel_edge_style"_q, 0 },
 	};
 	return result;
 }
@@ -1050,6 +1053,76 @@ bool RulesMatchesMessage(uint64 peerId, const QString &text) {
 		}
 	}
 	return false;
+}
+
+bool HideUnreadAll() {
+	return Bool(u"hide_unread_all"_q, false);
+}
+
+bool HideUnreadLogo() {
+	return HideUnreadAll() || Bool(u"hide_unread_logo"_q, true);
+}
+
+bool HideUnreadAccounts() {
+	return HideUnreadAll() || Bool(u"hide_unread_accounts"_q, false);
+}
+
+bool HideUnreadArchive() {
+	return HideUnreadAll() || Bool(u"hide_unread_archive"_q, false);
+}
+
+bool HideUnreadGroups() {
+	return HideUnreadAll() || Bool(u"hide_unread_groups"_q, false);
+}
+
+bool HideUnreadChannels() {
+	return HideUnreadAll() || Bool(u"hide_unread_channels"_q, false);
+}
+
+bool HideUnreadBots() {
+	return HideUnreadAll() || Bool(u"hide_unread_bots"_q, false);
+}
+
+bool HideUnreadFolders() {
+	return HideUnreadAll() || Bool(u"hide_unread_folders"_q, false);
+}
+
+bool HideUnreadJumpDown() {
+	return HideUnreadAll() || Bool(u"hide_unread_jump_down"_q, false);
+}
+
+bool HideUnreadTray() {
+	return HideUnreadAll() || Bool(u"hide_unread_tray"_q, false);
+}
+
+bool HideUnreadTopBar() {
+	return HideUnreadAll() || Bool(u"hide_unread_topbar"_q, false);
+}
+
+int UiLanguageMode() {
+	const auto mode = Int(u"caelestia_language"_q, 0);
+	return (mode >= 0 && mode <= 2) ? mode : 0;
+}
+
+bool IsRussianUi() {
+	const auto mode = UiLanguageMode();
+	if (mode == 1) {
+		return true;
+	} else if (mode == 2) {
+		return false;
+	}
+	const auto &lang = Lang::GetInstance();
+	return lang.id().startsWith(u"ru"_q)
+		|| lang.baseId().startsWith(u"ru"_q);
+}
+
+QString Loc(const QString &ru, const QString &en) {
+	return IsRussianUi() ? ru : en;
+}
+
+int PanelEdgeStyle() {
+	const auto style = Int(u"panel_edge_style"_q, 0);
+	return (style >= 0 && style <= 2) ? style : 0;
 }
 
 } // namespace Caelestia

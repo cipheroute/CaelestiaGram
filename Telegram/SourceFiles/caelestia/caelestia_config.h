@@ -139,4 +139,21 @@ void SetDecoyPasscode(const QString &passcode);
 [[nodiscard]] bool IsDecoyHiddenPeer(uint64 peerId);
 [[nodiscard]] bool RulesMatchesMessage(uint64 peerId, const QString &text);
 
+[[nodiscard]] bool HideUnreadAll();
+[[nodiscard]] bool HideUnreadLogo();
+[[nodiscard]] bool HideUnreadAccounts();
+[[nodiscard]] bool HideUnreadArchive();
+[[nodiscard]] bool HideUnreadGroups();
+[[nodiscard]] bool HideUnreadChannels();
+[[nodiscard]] bool HideUnreadBots();
+[[nodiscard]] bool HideUnreadFolders();
+[[nodiscard]] bool HideUnreadJumpDown();
+[[nodiscard]] bool HideUnreadTray();
+[[nodiscard]] bool HideUnreadTopBar();
+
+[[nodiscard]] int UiLanguageMode(); // 0 = auto (Telegram), 1 = Russian, 2 = English
+[[nodiscard]] bool IsRussianUi();
+[[nodiscard]] QString Loc(const QString &ru, const QString &en);
+[[nodiscard]] int PanelEdgeStyle(); // 0 = Hyprland shadow, 1 = thin border, 2 = none
+
 } // namespace Caelestia

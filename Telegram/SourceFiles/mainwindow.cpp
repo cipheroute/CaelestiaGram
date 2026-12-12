@@ -285,9 +285,9 @@ protected:
 	}
 
 private:
-	static constexpr auto kHoldMs = 560.0;
-	static constexpr auto kFadeMs = 260.0;
-	static constexpr auto kTotalMs = 820.0;
+	static constexpr auto kHoldMs = 340.0;
+	static constexpr auto kFadeMs = 200.0;
+	static constexpr auto kTotalMs = 540.0;
 
 	[[nodiscard]] QRect indicatorDirtyRect() const {
 		const auto cx = width() / 2;
@@ -323,7 +323,7 @@ private:
 		if (!_indicatorRevealed) {
 			const auto shownMs = _showClock.elapsed();
 			const auto quietMs = _lastResizeClock.elapsed();
-			if ((shownMs >= 520 && quietMs >= 180) || shownMs >= 900) {
+			if ((shownMs >= 320 && quietMs >= 140) || shownMs >= 700) {
 				_indicatorRevealed = true;
 				_revealClock.start();
 				_paintedFullOnce = false;

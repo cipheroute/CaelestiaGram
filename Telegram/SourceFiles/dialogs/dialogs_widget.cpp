@@ -1371,7 +1371,7 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 			std::clamp<float64>(_searchHoverT, 0.0, 1.0));
 		const auto fillColor = anim::color(
 			restFill,
-			theme.primaryContainerColor(),
+			theme.surfaceContainerHighestColor(),
 			_searchProg);
 
 		p.setPen(Qt::NoPen);
@@ -1397,7 +1397,7 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 			std::clamp<float64>(_searchHoverT, 0.0, 1.0));
 		const auto iconColor = anim::color(
 			restIconColor,
-			theme.onPrimaryContainerColor(),
+			st::windowFg->c,
 			_searchProg);
 		const auto cx = searchSize * 0.455;
 		const auto cy = searchSize * 0.455;
@@ -2503,7 +2503,7 @@ Widget::Widget(
 					auto p = QPainter(_search.data());
 					p.setOpacity(phAlpha * 0.72);
 					p.setFont(fieldSt.placeholderFont);
-					p.setPen(Caelestia::ThemeManager::Instance().onPrimaryContainerColor());
+					p.setPen(st::windowSubTextFg->c);
 					const auto text = fieldSt.placeholderFont->elided(
 						tr::lng_dlg_filter(tr::now),
 						rect.width());
@@ -2532,7 +2532,9 @@ Widget::Widget(
 					auto p = QPainter(_cancelSearch.data());
 					PainterHighQualityEnabler hq(p);
 					const auto alpha = std::clamp<float64>((prog - 0.45) / 0.55, 0.0, 1.0);
-					auto col = Caelestia::ThemeManager::Instance().onPrimaryContainerColor();
+					auto col = _cancelSearch->isOver()
+						? st::windowFg->c
+						: st::windowSubTextFg->c;
 					col.setAlphaF(alpha * (_cancelSearch->isOver() ? 1.0 : 0.85));
 					const auto c = QRectF(_cancelSearch->rect()).center();
 					const auto half = style::ConvertScaleExact(4.5);

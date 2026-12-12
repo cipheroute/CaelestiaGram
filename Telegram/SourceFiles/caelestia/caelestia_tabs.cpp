@@ -450,10 +450,10 @@ void ChatTabBar::resizeEvent(QResizeEvent *e) {
 }
 
 void ChatTabBar::contextMenuEvent(QContextMenuEvent *e) {
-	const auto &lang = Lang::GetInstance();
-	const auto isRu = lang.id().startsWith(u"ru"_q)
-		|| lang.baseId().startsWith(u"ru"_q);
-	const auto loc = [&](const QString &ru, const QString &en) {
+	const auto loc = [](const QString &ru, const QString &en) {
+		const auto &lang = Lang::GetInstance();
+		const auto isRu = lang.id().startsWith(u"ru"_q)
+			|| lang.baseId().startsWith(u"ru"_q);
 		return isRu ? ru : en;
 	};
 	const auto tab = hitTestTab(e->pos());

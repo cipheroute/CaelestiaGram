@@ -1,20 +1,30 @@
 #include "caelestia/caelestia_navigation.h"
 
+#include "base/event_filter.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_theme.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "settings/settings_common.h"
+#include "ui/effects/animations.h"
+#include "ui/effects/animation_value.h"
+#include "ui/painter.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/widgets/shadow.h"
+#include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
-#include "ui/wrap/vertical_layout_reorder.h"
 #include "styles/style_info.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 #include "styles/style_wallet.h"
 #include "styles/style_window.h"
 #include "styles/style_window_main_menu.h"
+
+#include <QtCore/QPointer>
+#include <QtGui/QMouseEvent>
+#include <QtWidgets/QApplication>
 
 namespace Caelestia::Navigation {
 namespace {
@@ -23,79 +33,40 @@ constexpr auto kProperty = "caelestia_menu_id";
 const auto kDivider = u"divider"_q;
 const auto kSettings = u"settings"_q;
 
-[[nodiscard]] bool IsRussianLang() {
+[[nodiscard]] bool IsTelegramRussian() {
 	const auto &lang = Lang::GetInstance();
 	return lang.id().startsWith(u"ru"_q)
 		|| lang.baseId().startsWith(u"ru"_q);
 }
 
-[[nodiscard]] QString Loc(const QString &ru, const QString &en) {
-	return IsRussianLang() ? ru : en;
+[[nodiscard]] QString TgLoc(const QString &ru, const QString &en) {
+	return IsTelegramRussian() ? ru : en;
 }
 
 struct Item {
 	QString id;
-	Fn<QString()> title;
+	QString ru;
+	QString en;
 	const style::icon *icon = nullptr;
 };
 
+[[nodiscard]] QString ItemTitle(const Item &item, bool russian) {
+	return russian ? item.ru : item.en;
+}
+
 [[nodiscard]] const std::vector<Item> &Items() {
 	static const auto result = std::vector<Item>{
-		{
-			u"profile"_q,
-			[] { return Loc(u"Мой профиль"_q, u"My profile"_q); },
-			&st::menuIconProfile,
-		},
-		{
-			u"new_group"_q,
-			[] { return Loc(u"Создать группу"_q, u"New group"_q); },
-			&st::menuIconGroups,
-		},
-		{
-			u"new_channel"_q,
-			[] { return Loc(u"Создать канал"_q, u"New channel"_q); },
-			&st::menuIconChannel,
-		},
-		{
-			u"contacts"_q,
-			[] { return Loc(u"Контакты"_q, u"Contacts"_q); },
-			&st::menuIconUserShow,
-		},
-		{
-			u"calls"_q,
-			[] { return Loc(u"Звонки"_q, u"Calls"_q); },
-			&st::menuIconPhone,
-		},
-		{
-			u"saved"_q,
-			[] { return Loc(u"Избранное"_q, u"Saved messages"_q); },
-			&st::menuIconSavedMessages,
-		},
-		{
-			u"wallet"_q,
-			[] { return Loc(u"Кошелёк"_q, u"Wallet"_q); },
-			&st::walletMenuIcon,
-		},
-		{
-			u"settings"_q,
-			[] { return Loc(u"Настройки"_q, u"Settings"_q); },
-			&st::menuIconSettings,
-		},
-		{
-			u"ghost"_q,
-			[] { return Loc(u"Режим призрака"_q, u"Ghost mode"_q); },
-			&st::menuIconStealth,
-		},
-		{
-			u"streamer"_q,
-			[] { return Loc(u"Режим стримера"_q, u"Streamer mode"_q); },
-			&st::menuIconUserHide,
-		},
-		{
-			u"night"_q,
-			[] { return Loc(u"Ночной режим"_q, u"Night mode"_q); },
-			&st::menuIconNightMode,
-		},
+		{ u"profile"_q, u"Мой профиль"_q, u"My profile"_q, &st::menuIconProfile },
+		{ u"new_group"_q, u"Создать группу"_q, u"New group"_q, &st::menuIconGroups },
+		{ u"new_channel"_q, u"Создать канал"_q, u"New channel"_q, &st::menuIconChannel },
+		{ u"contacts"_q, u"Контакты"_q, u"Contacts"_q, &st::menuIconUserShow },
+		{ u"calls"_q, u"Звонки"_q, u"Calls"_q, &st::menuIconPhone },
+		{ u"saved"_q, u"Избранное"_q, u"Saved messages"_q, &st::menuIconSavedMessages },
+		{ u"wallet"_q, u"Кошелёк"_q, u"Wallet"_q, &st::walletMenuIcon },
+		{ u"settings"_q, u"Настройки"_q, u"Settings"_q, &st::menuIconSettings },
+		{ u"ghost"_q, u"Режим призрака"_q, u"Ghost mode"_q, &st::menuIconStealth },
+		{ u"streamer"_q, u"Режим стримера"_q, u"Streamer mode"_q, &st::menuIconUserHide },
+		{ u"night"_q, u"Ночной режим"_q, u"Night mode"_q, &st::menuIconNightMode },
 	};
 	return result;
 }
@@ -148,7 +119,9 @@ void Save(const QStringList &order, const QStringList &hidden) {
 }
 
 [[nodiscard]] object_ptr<Ui::RpWidget> MakeDivider(QWidget *parent) {
-	return object_ptr<Ui::PlainShadow>(parent);
+	auto result = object_ptr<Ui::PlainShadow>(parent);
+	result->setProperty(kProperty, kDivider);
+	return result;
 }
 
 void AddDragHandle(not_null<Ui::RpWidget*> button) {
@@ -156,16 +129,511 @@ void AddDragHandle(not_null<Ui::RpWidget*> button) {
 	const auto &icon = st::usernamesReorderIcon;
 	handle->resize(icon.width(), icon.height());
 	handle->setAttribute(Qt::WA_TransparentForMouseEvents);
+	handle->show();
 	handle->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(handle);
 		icon.paint(p, 0, 0, handle->width());
 	}, handle->lifetime());
-	button->sizeValue() | rpl::on_next([=](QSize size) {
-		handle->moveToRight(
-			st::settingsButtonNoIcon.padding.right(),
-			(size.height() - handle->height()) / 2,
-			size.width());
-	}, handle->lifetime());
+	const auto updatePos = [=](QSize size) {
+		if (size.width() > 0 && size.height() > 0) {
+			handle->moveToRight(
+				st::settingsButtonNoIcon.padding.right(),
+				(size.height() - handle->height()) / 2,
+				size.width());
+		}
+	};
+	updatePos(button->size());
+	button->sizeValue() | rpl::on_next(updatePos, handle->lifetime());
+}
+
+[[nodiscard]] Ui::AbstractButton *FindRowButton(Ui::RpWidget *row) {
+	if (const auto btn = dynamic_cast<Ui::AbstractButton*>(row)) {
+		return btn;
+	}
+	for (auto *child : row->findChildren<QWidget*>()) {
+		if (const auto btn = dynamic_cast<Ui::AbstractButton*>(child)) {
+			return btn;
+		}
+	}
+	return nullptr;
+}
+
+void AttachCleanReorder(
+		not_null<Ui::VerticalLayout*> layout,
+		Fn<bool(Ui::RpWidget*)> isDraggable,
+		Fn<void()> onReordered,
+		Fn<void(bool)> onDragState = nullptr) {
+	struct ReorderState {
+		struct DropShift {
+			int index = 0;
+			int startShift = 0;
+		};
+
+		QPointer<Ui::RpWidget> pressedRow;
+		QPointer<Ui::RpWidget> landingRow;
+		QRectF sourceRect;
+		QPoint pressGlobalPos;
+		int fromIndex = -1;
+		int fromDraggablePos = -1;
+		int targetSlot = -1;
+		bool dragging = false;
+		Ui::RpWidget *overlay = nullptr;
+		Ui::Animations::Simple lineYAnim;
+		Ui::Animations::Simple lineAlphaAnim;
+		Ui::Animations::Simple alphaAnim;
+		Ui::Animations::Simple dropAnim;
+		Ui::Animations::Simple landingAnim;
+		std::vector<DropShift> dropShifts;
+		float64 lineTargetY = 0.;
+		bool lineInitialized = false;
+		bool showLine = false;
+	};
+	const auto state = layout->lifetime().make_state<ReorderState>();
+	state->overlay = Ui::CreateChild<Ui::RpWidget>(layout.get());
+	state->overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+	state->overlay->setAttribute(Qt::WA_NoSystemBackground);
+	state->overlay->setGeometry(layout->rect());
+	state->overlay->hide();
+
+	layout->sizeValue() | rpl::on_next([=](QSize size) {
+		state->overlay->setGeometry(QRect(QPoint(), size));
+	}, state->overlay->lifetime());
+
+	const auto clearButtons = [=] {
+		for (auto i = 0; i != layout->count(); ++i) {
+			if (const auto btn = FindRowButton(layout->widgetAt(i))) {
+				btn->clearState();
+			}
+		}
+	};
+
+	const auto collectDraggable = [=] {
+		auto result = std::vector<int>();
+		for (auto i = 0; i != layout->count(); ++i) {
+			const auto w = layout->widgetAt(i);
+			if (!w->isHidden() && isDraggable(w)) {
+				result.push_back(i);
+			}
+		}
+		return result;
+	};
+
+	const auto finishDropAnim = [=] {
+		if (!state->dropAnim.animating() && state->dropShifts.empty()) {
+			return;
+		}
+		state->dropAnim.stop();
+		for (auto i = 0; i != layout->count(); ++i) {
+			layout->setVerticalShift(i, 0);
+		}
+		state->dropShifts.clear();
+		Ui::InvalidateButtonAncestorCache();
+		layout->update();
+		for (auto i = 0; i != layout->count(); ++i) {
+			layout->widgetAt(i)->update();
+		}
+	};
+
+	const auto finishDrag = [=](bool apply) {
+		if (!state->dragging) {
+			state->pressedRow = nullptr;
+			state->fromIndex = -1;
+			return;
+		}
+		const auto from = state->fromIndex;
+		const auto fromPos = state->fromDraggablePos;
+		const auto slot = state->targetSlot;
+		if (state->pressedRow) {
+			state->sourceRect = state->pressedRow->geometry();
+		}
+
+		state->dragging = false;
+		state->pressedRow = nullptr;
+		state->fromIndex = -1;
+		state->fromDraggablePos = -1;
+		state->targetSlot = -1;
+		layout->unsetCursor();
+		clearButtons();
+
+		state->alphaAnim.start(
+			[=] { state->overlay->update(); },
+			state->alphaAnim.value(1.),
+			0.,
+			200,
+			anim::sineInOut);
+		if (state->showLine || state->lineAlphaAnim.value(0.) > 0.005) {
+			state->lineAlphaAnim.start(
+				[=] { state->overlay->update(); },
+				state->lineAlphaAnim.value(state->showLine ? 1. : 0.),
+				0.,
+				180,
+				anim::sineInOut);
+		}
+		state->showLine = false;
+
+		if (apply) {
+			const auto draggable = collectDraggable();
+			if (from >= 0
+				&& from < layout->count()
+				&& fromPos >= 0
+				&& fromPos < int(draggable.size())
+				&& draggable[fromPos] == from
+				&& slot >= 0
+				&& slot <= int(draggable.size())
+				&& slot != fromPos
+				&& slot != fromPos + 1) {
+				finishDropAnim();
+				auto oldTops = base::flat_map<Ui::RpWidget*, int>();
+				for (auto i = 0; i != layout->count(); ++i) {
+					const auto w = layout->widgetAt(i);
+					oldTops.emplace(w.get(), w->y());
+				}
+				const auto to = (slot < fromPos)
+					? draggable[slot]
+					: draggable[slot - 1];
+				layout->reorderRows(from, to);
+				layout->resizeToWidth(layout->width());
+				Ui::InvalidateButtonAncestorCache();
+
+				const auto movedRow = layout->widgetAt(to);
+				movedRow->lower();
+				state->overlay->show();
+				state->overlay->raise();
+
+				state->dropShifts.clear();
+				for (auto i = 0; i != layout->count(); ++i) {
+					if (i == to) {
+						continue;
+					}
+					const auto w = layout->widgetAt(i);
+					if (const auto it = oldTops.find(w.get()); it != end(oldTops)) {
+						const auto deltaY = it->second - w->y();
+						if (deltaY != 0) {
+							state->dropShifts.push_back({ i, deltaY });
+							layout->setVerticalShift(i, deltaY);
+						}
+					}
+				}
+				if (!state->dropShifts.empty()) {
+					state->dropAnim.start(
+						[=] {
+							const auto t = state->dropAnim.value(1.);
+							for (const auto &item : state->dropShifts) {
+								layout->setVerticalShift(
+									item.index,
+									base::SafeRound(float64(item.startShift) * (1. - t)));
+							}
+							state->overlay->update();
+							if (!state->dropAnim.animating()) {
+								for (const auto &item : state->dropShifts) {
+									if (item.index >= 0 && item.index < layout->count()) {
+										layout->setVerticalShift(item.index, 0);
+									}
+								}
+								state->dropShifts.clear();
+								Ui::InvalidateButtonAncestorCache();
+								layout->update();
+								for (auto i = 0; i != layout->count(); ++i) {
+									layout->widgetAt(i)->update();
+								}
+							}
+						},
+						0.,
+						1.,
+						280,
+						anim::transition(anim::emphasizedDecelerate));
+				} else {
+					layout->update();
+					for (auto i = 0; i != layout->count(); ++i) {
+						layout->widgetAt(i)->update();
+					}
+				}
+
+				state->landingRow = movedRow;
+				state->landingAnim.start(
+					[=] { state->overlay->update(); },
+					1.,
+					0.,
+					380,
+					anim::easeOutCubic);
+
+				if (onReordered) {
+					onReordered();
+				}
+			}
+		}
+		crl::on_main(layout, [=] {
+			if (onDragState) {
+				onDragState(false);
+			}
+		});
+	};
+
+	const auto updateTarget = [=](QPoint globalPos) {
+		const auto draggable = collectDraggable();
+		auto fromPos = -1;
+		for (auto k = 0; k != int(draggable.size()); ++k) {
+			if (draggable[k] == state->fromIndex) {
+				fromPos = k;
+				break;
+			}
+		}
+		if (fromPos < 0 || draggable.empty()) {
+			finishDrag(false);
+			return;
+		}
+		if (state->pressedRow) {
+			state->sourceRect = state->pressedRow->geometry();
+		}
+		const auto localY = layout->mapFromGlobal(globalPos).y();
+		auto slot = int(draggable.size());
+		for (auto k = 0; k != int(draggable.size()); ++k) {
+			const auto w = layout->widgetAt(draggable[k]);
+			if (localY < w->y() + w->height() / 2) {
+				slot = k;
+				break;
+			}
+		}
+		state->fromDraggablePos = fromPos;
+		state->targetSlot = slot;
+
+		const auto shouldShowLine = (slot != fromPos && slot != fromPos + 1);
+		auto targetY = 0.;
+		if (slot == 0) {
+			targetY = float64(
+				layout->widgetAt(draggable.front())->y() + style::ConvertScale(1));
+		} else if (slot == int(draggable.size())) {
+			const auto last = layout->widgetAt(draggable.back());
+			targetY = float64(
+				last->y() + last->height() - style::ConvertScale(1));
+		} else {
+			const auto prev = layout->widgetAt(draggable[slot - 1]);
+			const auto next = layout->widgetAt(draggable[slot]);
+			targetY = 0.5 * float64(prev->y() + prev->height() + next->y());
+		}
+
+		if (shouldShowLine != state->showLine) {
+			if (shouldShowLine) {
+				state->lineTargetY = targetY;
+				state->lineYAnim.stop();
+				state->lineInitialized = true;
+				state->lineAlphaAnim.start(
+					[=] { state->overlay->update(); },
+					state->lineAlphaAnim.value(0.),
+					1.,
+					200,
+					anim::sineInOut);
+			} else {
+				state->lineAlphaAnim.start(
+					[=] { state->overlay->update(); },
+					state->lineAlphaAnim.value(1.),
+					0.,
+					180,
+					anim::sineInOut);
+			}
+			state->showLine = shouldShowLine;
+		} else if (shouldShowLine && std::abs(targetY - state->lineTargetY) > 0.5) {
+			const auto fromY = state->lineYAnim.value(state->lineTargetY);
+			state->lineTargetY = targetY;
+			state->lineYAnim.start(
+				[=] { state->overlay->update(); },
+				fromY,
+				targetY,
+				240,
+				anim::transition(anim::emphasizedDecelerate));
+		}
+		state->overlay->update();
+	};
+
+	state->overlay->paintRequest() | rpl::on_next([=] {
+		const auto sourceAlpha = state->alphaAnim.value(state->dragging ? 1. : 0.);
+		const auto lineAlpha = state->lineAlphaAnim.value(state->showLine ? 1. : 0.);
+		const auto landingAlpha = state->landingAnim.value(0.);
+		if (!state->dragging
+			&& sourceAlpha <= 0.005
+			&& lineAlpha <= 0.005
+			&& landingAlpha <= 0.005) {
+			state->overlay->hide();
+			state->landingRow = nullptr;
+			state->lineInitialized = false;
+			return;
+		}
+		auto p = Painter(state->overlay);
+		PainterHighQualityEnabler hq(p);
+		auto primary = Caelestia::ThemeManager::Instance().primaryColor();
+		if (!primary.isValid()) {
+			primary = st::windowBgActive->c;
+		}
+		const auto drawRowOutline = [&](const QRectF &rowRect, float64 fillA, float64 borderA) {
+			const auto insetX = float64(style::ConvertScale(14));
+			const auto insetY = float64(style::ConvertScale(2));
+			const auto cardRect = rowRect.marginsRemoved(
+				QMarginsF(insetX, insetY, insetX, insetY));
+			if (cardRect.width() > 2. && cardRect.height() > 2.) {
+				const auto radius = std::min(
+					float64(style::ConvertScale(12)),
+					cardRect.height() / 2.);
+				auto fill = primary;
+				fill.setAlphaF(fillA);
+				auto border = primary;
+				border.setAlphaF(borderA);
+				p.setBrush(fill);
+				p.setPen(QPen(border, std::max(1., float64(style::ConvertScale(1.5)))));
+				p.drawRoundedRect(cardRect, radius, radius);
+			}
+		};
+		if (sourceAlpha > 0.005) {
+			const auto rowRect = state->pressedRow
+				? QRectF(state->pressedRow->geometry())
+				: state->sourceRect;
+			if (!rowRect.isEmpty()) {
+				drawRowOutline(rowRect, 0.08 * sourceAlpha, 0.48 * sourceAlpha);
+			}
+		}
+		if (landingAlpha > 0.005 && state->landingRow) {
+			drawRowOutline(
+				QRectF(state->landingRow->geometry()),
+				0.10 * landingAlpha,
+				0.42 * landingAlpha);
+		}
+		if (lineAlpha > 0.005 && state->lineInitialized) {
+			const auto y = state->lineYAnim.value(state->lineTargetY);
+			const auto insetX = float64(style::ConvertScale(18));
+			const auto fullW = std::max(
+				0.,
+				float64(state->overlay->width()) - 2. * insetX);
+			const auto scaleX = 0.88 + 0.12 * lineAlpha;
+			const auto lineW = fullW * scaleX;
+			const auto leftX = insetX + (fullW - lineW) * 0.5;
+			if (lineW > 4.) {
+				const auto glowH = float64(style::ConvertScale(5));
+				auto glow = primary;
+				glow.setAlphaF(0.18 * lineAlpha);
+				p.setPen(Qt::NoPen);
+				p.setBrush(glow);
+				p.drawRoundedRect(
+					QRectF(leftX, y - glowH / 2., lineW, glowH),
+					glowH / 2.,
+					glowH / 2.);
+
+				const auto barH = float64(style::ConvertScale(3));
+				auto bar = primary;
+				bar.setAlphaF(0.95 * lineAlpha);
+				p.setBrush(bar);
+				p.drawRoundedRect(
+					QRectF(leftX, y - barH / 2., lineW, barH),
+					barH / 2.,
+					barH / 2.);
+
+				const auto dotR = float64(style::ConvertScale(3)) * lineAlpha;
+				p.drawEllipse(QPointF(leftX, y), dotR, dotR);
+			}
+		}
+	}, state->overlay->lifetime());
+
+	layout->shownValue() | rpl::on_next([=](bool shown) {
+		if (!shown) {
+			if (state->pressedRow) {
+				finishDrag(false);
+			}
+			finishDropAnim();
+		}
+	}, layout->lifetime());
+
+	base::install_event_filter(layout, qApp, [=](not_null<QEvent*> e) {
+		const auto type = e->type();
+		if (type == QEvent::WindowDeactivate
+			|| type == QEvent::ApplicationDeactivate) {
+			if (state->pressedRow) {
+				finishDrag(false);
+			}
+			return base::EventFilterResult::Continue;
+		}
+		if (type == QEvent::MouseButtonPress) {
+			if (!layout->isVisible()) {
+				return base::EventFilterResult::Continue;
+			}
+			const auto me = static_cast<QMouseEvent*>(e.get());
+			if (me->button() != Qt::LeftButton) {
+				return base::EventFilterResult::Continue;
+			}
+			const auto globalPos = me->globalPosition().toPoint();
+			const auto hit = QApplication::widgetAt(globalPos);
+			if (!hit || (hit != layout && !layout->isAncestorOf(hit))) {
+				return base::EventFilterResult::Continue;
+			}
+			const auto localPos = layout->mapFromGlobal(globalPos);
+			if (!layout->rect().contains(localPos)) {
+				return base::EventFilterResult::Continue;
+			}
+			for (auto i = 0; i != layout->count(); ++i) {
+				const auto w = layout->widgetAt(i);
+				if (!w->isHidden()
+					&& isDraggable(w)
+					&& w->geometry().contains(localPos)) {
+					state->pressedRow = w;
+					state->pressGlobalPos = globalPos;
+					state->fromIndex = i;
+					state->dragging = false;
+					break;
+				}
+			}
+			return base::EventFilterResult::Continue;
+		}
+		if (type == QEvent::MouseMove) {
+			if (!state->pressedRow) {
+				return base::EventFilterResult::Continue;
+			}
+			const auto me = static_cast<QMouseEvent*>(e.get());
+			if (!(me->buttons() & Qt::LeftButton)) {
+				finishDrag(state->dragging);
+				return base::EventFilterResult::Continue;
+			}
+			const auto globalPos = me->globalPosition().toPoint();
+			if (!state->dragging) {
+				const auto threshold = std::max(10, QApplication::startDragDistance());
+				if (std::abs(globalPos.y() - state->pressGlobalPos.y()) <= threshold) {
+					return base::EventFilterResult::Continue;
+				}
+				finishDropAnim();
+				state->dragging = true;
+				state->sourceRect = state->pressedRow->geometry();
+				clearButtons();
+				if (onDragState) {
+					onDragState(true);
+				}
+				layout->setCursor(Qt::ClosedHandCursor);
+				state->overlay->setGeometry(layout->rect());
+				state->overlay->show();
+				state->overlay->raise();
+				state->alphaAnim.start(
+					[=] { state->overlay->update(); },
+					state->alphaAnim.value(0.),
+					1.,
+					220,
+					anim::sineInOut);
+			}
+			updateTarget(globalPos);
+			return base::EventFilterResult::Continue;
+		}
+		if (type == QEvent::MouseButtonRelease) {
+			if (!state->pressedRow) {
+				return base::EventFilterResult::Continue;
+			}
+			const auto me = static_cast<QMouseEvent*>(e.get());
+			if (me->button() != Qt::LeftButton) {
+				return base::EventFilterResult::Continue;
+			}
+			if (state->dragging) {
+				finishDrag(true);
+				return base::EventFilterResult::Continue;
+			}
+			state->pressedRow = nullptr;
+			state->fromIndex = -1;
+			return base::EventFilterResult::Continue;
+		}
+		return base::EventFilterResult::Continue;
+	});
 }
 
 } // namespace
@@ -226,6 +694,147 @@ void ApplyMenuLayout(
 		}
 		tagged.erase(i);
 	}
+
+	const auto collectOrder = [=] {
+		auto result = QStringList();
+		for (auto i = 0; i != menu->count(); ++i) {
+			const auto w = menu->widgetAt(i);
+			if (!w->isHidden()) {
+				const auto id = w->property(kProperty).toString();
+				if (!id.isEmpty()) {
+					result.push_back(id);
+				}
+			}
+		}
+		return result;
+	};
+
+	struct MenuContextState {
+		base::unique_qptr<Ui::PopupMenu> popup;
+		Fn<void(Ui::RpWidget*)> installContextFilter;
+	};
+	const auto ctxState = menu->lifetime().make_state<MenuContextState>();
+	const auto showContextMenu = [=](Ui::RpWidget *target, QPoint globalPos) {
+		const auto id = target ? target->property(kProperty).toString() : QString();
+		const auto hidden = Hidden();
+		if ((id.isEmpty() || id == kSettings) && hidden.isEmpty()) {
+			return false;
+		}
+		ctxState->popup = base::make_unique_q<Ui::PopupMenu>(
+			menu,
+			st::popupMenuWithIcons);
+		if (!id.isEmpty() && id != kSettings) {
+			ctxState->popup->addAction(
+				TgLoc(u"Скрыть пункт"_q, u"Hide item"_q),
+				[=] {
+					auto order = collectOrder();
+					auto nextHidden = Hidden();
+					if (id == kDivider) {
+						auto ordIdx = 0;
+						for (auto i = 0; i != menu->count(); ++i) {
+							const auto w = menu->widgetAt(i);
+							if (w == target) {
+								if (ordIdx < order.size()) {
+									order.removeAt(ordIdx);
+								}
+								break;
+							}
+							if (!w->isHidden()
+								&& !w->property(kProperty).toString().isEmpty()) {
+								++ordIdx;
+							}
+						}
+					} else {
+						order.removeAll(id);
+						if (!nextHidden.contains(id)) {
+							nextHidden.push_back(id);
+						}
+					}
+					Save(order, nextHidden);
+					target->hide();
+					target->setParent(holder);
+					menu->resizeToWidth(menu->width());
+					Ui::InvalidateButtonAncestorCache();
+					menu->update();
+				},
+				&st::menuIconDelete);
+		}
+		if (!hidden.isEmpty()) {
+			if (!ctxState->popup->empty()) {
+				ctxState->popup->addSeparator();
+			}
+			for (const auto &hiddenId : hidden) {
+				if (const auto item = FindItem(hiddenId)) {
+					ctxState->popup->addAction(
+						TgLoc(u"Показать: "_q, u"Show: "_q)
+							+ ItemTitle(*item, IsTelegramRussian()),
+						[=] {
+							auto order = collectOrder();
+							auto nextHidden = Hidden();
+							nextHidden.removeAll(hiddenId);
+							order.push_back(hiddenId);
+							Save(order, nextHidden);
+							for (auto *child : holder->findChildren<Ui::RpWidget*>(
+									QString(),
+									Qt::FindDirectChildrenOnly)) {
+								if (child->property(kProperty).toString() == hiddenId) {
+									child->show();
+									menu->add(object_ptr<Ui::RpWidget>::fromRaw(child));
+									if (ctxState->installContextFilter) {
+										ctxState->installContextFilter(child);
+									}
+									break;
+								}
+							}
+							menu->resizeToWidth(menu->width());
+							Ui::InvalidateButtonAncestorCache();
+							menu->update();
+						},
+						item->icon);
+				}
+			}
+		}
+		if (ctxState->popup->empty()) {
+			ctxState->popup = nullptr;
+			return false;
+		}
+		ctxState->popup->popup(globalPos);
+		return true;
+	};
+
+	ctxState->installContextFilter = [=](Ui::RpWidget *row) {
+		const auto id = row->property(kProperty).toString();
+		if (id.isEmpty()) {
+			return;
+		}
+		const auto target = FindRowButton(row)
+			? static_cast<Ui::RpWidget*>(FindRowButton(row))
+			: row;
+		if (target->property("caelestia_ctx_installed").toBool()) {
+			return;
+		}
+		target->setProperty("caelestia_ctx_installed", true);
+		base::install_event_filter(target, [=](not_null<QEvent*> e) {
+			if (e->type() == QEvent::ContextMenu) {
+				const auto ce = static_cast<QContextMenuEvent*>(e.get());
+				if (showContextMenu(row, ce->globalPos())) {
+					return base::EventFilterResult::Cancel;
+				}
+			}
+			return base::EventFilterResult::Continue;
+		});
+	};
+
+	for (auto i = 0; i != menu->count(); ++i) {
+		ctxState->installContextFilter(menu->widgetAt(i));
+	}
+
+	AttachCleanReorder(
+		menu,
+		[](Ui::RpWidget *w) {
+			return !w->property(kProperty).toString().isEmpty();
+		},
+		[=] { Save(collectOrder(), Hidden()); });
 }
 
 void FillSettings(not_null<Ui::VerticalLayout*> container) {
@@ -239,30 +848,38 @@ void FillSettings(not_null<Ui::VerticalLayout*> container) {
 		const auto list = container->add(
 			object_ptr<Ui::VerticalLayout>(container));
 		const auto dragging = list->lifetime().make_state<bool>(false);
+		const auto busy = list->lifetime().make_state<bool>(false);
 		for (const auto &id : order) {
 			const auto item = FindItem(id);
-			const auto button = list->add(item
+			auto rawBtn = item
 				? Settings::CreateButtonWithIcon(
 					list,
-					rpl::single(item->title()),
+					rpl::single(ItemTitle(*item, IsRussianUi())),
 					st::settingsButton,
 					{ item->icon })
 				: Settings::CreateButtonWithIcon(
 					list,
 					rpl::single(Loc(u"Разделитель"_q, u"Divider"_q)),
 					st::settingsButton,
-					{ &st::menuIconRemove }));
-			button->setProperty(kProperty, id);
+					{ &st::menuIconRemove });
+			const auto button = rawBtn.data();
+			const auto wrap = list->add(
+				object_ptr<Ui::SlideWrap<Ui::RpWidget>>(
+					list,
+					std::move(rawBtn)));
+			wrap->setProperty(kProperty, id);
+			wrap->setDuration(220);
+			wrap->finishAnimating();
 			AddDragHandle(button);
 			button->setClickedCallback([=] {
-				if (*dragging) {
+				if (*dragging || *busy) {
 					return;
 				}
 				auto order = Order();
 				auto hidden = Hidden();
 				const auto index = [&] {
 					for (auto i = 0; i != list->count(); ++i) {
-						if (list->widgetAt(i) == button) {
+						if (list->widgetAt(i) == wrap) {
 							return i;
 						}
 					}
@@ -272,38 +889,31 @@ void FillSettings(not_null<Ui::VerticalLayout*> container) {
 					if (id == kSettings) {
 						return;
 					}
+					*busy = true;
 					order.removeAt(index);
 					if (id != kDivider) {
 						hidden.push_back(id);
 					}
 					Save(order, hidden);
-					crl::on_main(container, [=] { (*rebuild)(); });
+					wrap->setFinishedCallback([=] {
+						crl::on_main(container, [=] { (*rebuild)(); });
+					});
+					wrap->toggle(false, anim::type::normal);
 				}
 			});
 		}
-		const auto reorder = list->lifetime().make_state<
-			Ui::VerticalLayoutReorder>(list);
-		reorder->updates(
-		) | rpl::on_next([=](Ui::VerticalLayoutReorder::Single data) {
-			using State = Ui::VerticalLayoutReorder::State;
-			if (data.state == State::Started) {
-				*dragging = true;
-				return;
-			}
-			crl::on_main(list, [=] {
-				*dragging = false;
-			});
-			if (data.state != State::Applied) {
-				return;
-			}
-			auto order = QStringList();
-			for (auto i = 0; i != list->count(); ++i) {
-				order.push_back(
-					list->widgetAt(i)->property(kProperty).toString());
-			}
-			Save(order, Hidden());
-		}, list->lifetime());
-		reorder->start();
+		AttachCleanReorder(
+			list,
+			[](Ui::RpWidget*) { return true; },
+			[=] {
+				auto order = QStringList();
+				for (auto i = 0; i != list->count(); ++i) {
+					order.push_back(
+						list->widgetAt(i)->property(kProperty).toString());
+				}
+				Save(order, Hidden());
+			},
+			[=](bool active) { *dragging = active; });
 
 		container->add(Settings::CreateButtonWithIcon(
 			container,
@@ -333,18 +943,32 @@ void FillSettings(not_null<Ui::VerticalLayout*> container) {
 				if (!item) {
 					continue;
 				}
-				container->add(Settings::CreateButtonWithIcon(
+				auto rawBtn = Settings::CreateButtonWithIcon(
 					container,
-					rpl::single(item->title()),
+					rpl::single(ItemTitle(*item, IsRussianUi())),
 					st::settingsButton,
-					{ item->icon }
-				))->setClickedCallback([=] {
+					{ item->icon });
+				const auto button = rawBtn.data();
+				const auto wrap = container->add(
+					object_ptr<Ui::SlideWrap<Ui::RpWidget>>(
+						container,
+						std::move(rawBtn)));
+				wrap->setDuration(220);
+				wrap->finishAnimating();
+				button->setClickedCallback([=] {
+					if (*busy) {
+						return;
+					}
+					*busy = true;
 					auto order = Order();
 					auto hidden = Hidden();
 					hidden.removeAll(id);
 					order.push_back(id);
 					Save(order, hidden);
-					crl::on_main(container, [=] { (*rebuild)(); });
+					wrap->setFinishedCallback([=] {
+						crl::on_main(container, [=] { (*rebuild)(); });
+					});
+					wrap->toggle(false, anim::type::normal);
 				});
 			}
 			Ui::AddDividerText(

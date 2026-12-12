@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/update_channel.h"
+#include "lang/lang_instance.h"
 #include "data/data_changes.h"
 #include "data/data_document_media.h"
 #include "data/data_folder.h"
@@ -310,8 +311,14 @@ MainMenu::ToggleAccountsButton::ToggleAccountsButton(
 	not_null<Main::Account*> current)
 : AbstractButton(parent)
 , _current(current) {
-	rpl::single(rpl::empty) | rpl::then(
-		Core::App().unreadBadgeChanges()
+	rpl::merge(
+		rpl::single(rpl::empty),
+		Core::App().unreadBadgeChanges(),
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key == u"hide_unread_accounts"_q
+				|| key == u"hide_unread_all"_q;
+		}) | rpl::to_empty
 	) | rpl::on_next([=] {
 		_unreadBadgeStale = true;
 		if (!_toggled) {
@@ -334,7 +341,8 @@ MainMenu::ToggleAccountsButton::ToggleAccountsButton(
 			[=] { update(); },
 			_toggled ? 0. : 1.,
 			_toggled ? 1. : 0.,
-			st::slideWrapDuration);
+			320,
+			anim::transition(anim::emphasizedDecelerate));
 		validateUnreadBadge();
 	}, lifetime());
 	_toggledAnimation.stop();
@@ -398,6 +406,9 @@ void MainMenu::ToggleAccountsButton::validateUnreadBadge() {
 }
 
 QString MainMenu::ToggleAccountsButton::computeUnreadBadge() const {
+	if (Caelestia::HideUnreadAccounts()) {
+		return QString();
+	}
 	const auto state = OtherAccountsUnreadStateCurrent(_current);
 	return state.allMuted
 		? QString()
@@ -671,9 +682,17 @@ MainMenu::MainMenu(
 		borderOverlay->update();
 	}, borderOverlay->lifetime());
 
+	Caelestia::Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key == u"panel_edge_style"_q) {
+			borderOverlay->update();
+		}
+	}, borderOverlay->lifetime());
+
 	borderOverlay->paintRequest(
 	) | rpl::on_next([=] {
-		if (!Caelestia::ThemeManager::Instance().floatingPanels()) {
+		if (!Caelestia::ThemeManager::Instance().floatingPanels()
+			|| Caelestia::PanelEdgeStyle() != 1) {
 			return;
 		}
 		const auto rectF = QRectF(borderOverlay->rect());
@@ -851,6 +870,7 @@ void MainMenu::setupAccounts() {
 		closeLayer();
 	}, inner->lifetime());
 
+	_accounts->setDuration(320);
 	_accounts->toggleOn(Core::App().settings().mainMenuAccountsShownValue());
 	_accounts->finishAnimating();
 
@@ -1016,8 +1036,20 @@ void MainMenu::setupMenu() {
 		controller->showSettings();
 	});
 
+	const auto caelestiaMenuText = [&](QString ru, QString en) {
+		return rpl::merge(
+			rpl::single(rpl::empty),
+			Lang::GetInstance().updated()
+		) | rpl::map([ru = std::move(ru), en = std::move(en)] {
+			const auto &lang = Lang::GetInstance();
+			const auto isRu = lang.id().startsWith(u"ru"_q)
+				|| lang.baseId().startsWith(u"ru"_q);
+			return isRu ? ru : en;
+		});
+	};
+
 	const auto ghost = addAction(
-		rpl::single(u"Режим призрака"_q),
+		caelestiaMenuText(u"Режим призрака"_q, u"Ghost mode"_q),
 		{ &st::menuIconStealth });
 	ghost->setProperty("caelestia_menu_id", u"ghost"_q);
 	ghost->toggleOn(
@@ -1030,7 +1062,7 @@ void MainMenu::setupMenu() {
 	}, _menu->lifetime());
 
 	const auto streamer = addAction(
-		rpl::single(u"Режим стримера"_q),
+		caelestiaMenuText(u"Режим стримера"_q, u"Streamer mode"_q),
 		{ &st::menuIconUserHide });
 	streamer->setProperty("caelestia_menu_id", u"streamer"_q);
 	streamer->toggleOn(

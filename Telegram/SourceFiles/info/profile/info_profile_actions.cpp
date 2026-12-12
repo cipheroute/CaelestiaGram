@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "info/profile/info_profile_actions.h"
 #include "info/saved/info_saved_music_widget.h"
+#include "lang/lang_instance.h"
 
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_participants.h"
@@ -1626,11 +1627,16 @@ BlockPart DetailsFiller::makeInfo() {
 		const auto insetX = style::ConvertScale(14);
 		const auto insetY = style::ConvertScale(2);
 		const auto outerR = float64(style::ConvertScale(18));
+		const auto top = std::max(0, rows.front().top());
+		const auto bottom = std::min(result->height() - 1, rows.back().bottom());
+		if (bottom <= top) {
+			return;
+		}
 		const auto cardBox = QRect(
 			0,
-			rows.front().top(),
+			top,
 			result->width(),
-			rows.back().bottom() - rows.front().top() + 1).marginsRemoved(
+			bottom - top + 1).marginsRemoved(
 				QMargins(insetX, insetY, insetX, insetY));
 		if (cardBox.isEmpty()) {
 			return;
@@ -2179,16 +2185,24 @@ BlockPart DetailsFiller::makeInfo() {
 	}
 	if (!_topic && !_sublist) {
 		const auto peer = _peer;
+		const auto tgLoc = [](const QString &ru, const QString &en) {
+			const auto &lang = Lang::GetInstance();
+			const auto isRu = lang.id().startsWith(u"ru"_q)
+				|| lang.baseId().startsWith(u"ru"_q);
+			return isRu ? ru : en;
+		};
 		auto noteValue = Caelestia::Config::Instance().stringChanges(
 			u"peer_notes_json"_q
 		) | rpl::map([=] {
 			const auto note = Caelestia::PeerNote(peer->id.value);
 			return TextWithEntities{
-				note.isEmpty() ? u"Добавить заметку"_q : note
+				note.isEmpty()
+					? tgLoc(u"Добавить заметку"_q, u"Add note"_q)
+					: note
 			};
 		});
 		const auto noteLine = addInfoOneLine(
-			rpl::single(u"Локальная заметка"_q),
+			rpl::single(tgLoc(u"Локальная заметка"_q, u"Local note"_q)),
 			std::move(noteValue),
 			QString());
 		const auto openNote = [=] {

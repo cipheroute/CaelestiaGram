@@ -16,6 +16,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/connection_box.h"
 #include "boxes/reactions_settings_box.h"
 #include "boxes/stickers_box.h"
+#include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_theme.h"
+#include "settings/sections/settings_caelestia.h"
 #include "chat_helpers/emoji_sets_manager.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -30,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/dialogs_quick_action.h"
 #include "history/view/history_view_quick_action.h"
 #include "info/info_memento.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "lottie/lottie_icon.h"
 #include "main/main_session.h"
@@ -2352,7 +2356,52 @@ void SetupThemeOptions(
 	}
 
 	Ui::AddSkip(container, st::settingsThemesTopSkip);
-	SetupDefaultThemes(&controller->window(), container, highlights);
+	{
+		auto isLiveSync = Caelestia::ThemeManager::Instance().schemeChanges(
+		) | rpl::map([] {
+			return Caelestia::ThemeManager::Instance().liveSchemeSync();
+		});
+		const auto managedWrap = container->add(
+			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+				container,
+				object_ptr<Ui::VerticalLayout>(container)));
+		const auto tgLoc = [](const QString &ru, const QString &en) {
+			const auto &lang = Lang::GetInstance();
+			const auto isRu = lang.id().startsWith(u"ru"_q)
+				|| lang.baseId().startsWith(u"ru"_q);
+			return isRu ? ru : en;
+		};
+		const auto managedInner = managedWrap->entity();
+		managedInner->add(CreateButtonWithIcon(
+			managedInner,
+			rpl::single(tgLoc(
+				u"Тема управляется Caelestia MD3"_q,
+				u"Theme is managed by Caelestia MD3"_q)),
+			st::settingsButton,
+			{ &st::menuIconPalette }
+		))->setClickedCallback([=] {
+			controller->showSettings(Settings::CaelestiaAppearanceId());
+		});
+		Ui::AddDividerText(
+			managedInner,
+			rpl::single(tgLoc(
+				u"Встроенные темы и акценты Telegram отключены, пока включена автосинхронизация палитры Caelestia MD3."_q,
+				u"Built-in Telegram themes and accent colors are disabled while Caelestia MD3 palette sync is enabled."_q)));
+		managedWrap->toggleOn(rpl::duplicate(isLiveSync));
+		managedWrap->finishAnimating();
+
+		const auto defaultWrap = container->add(
+			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+				container,
+				object_ptr<Ui::VerticalLayout>(container)));
+		SetupDefaultThemes(
+			&controller->window(),
+			defaultWrap->entity(),
+			highlights);
+		defaultWrap->toggleOn(
+			std::move(isLiveSync) | rpl::map([](bool v) { return !v; }));
+		defaultWrap->finishAnimating();
+	}
 	Ui::AddSkip(container);
 }
 

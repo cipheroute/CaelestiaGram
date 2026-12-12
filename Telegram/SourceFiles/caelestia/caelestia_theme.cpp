@@ -29,6 +29,8 @@ This file is part of CaelestiaGram.
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
+#include <QtGui/QPixmap>
+#include <QtGui/QRegion>
 #include <QtWidgets/QWidget>
 #include <crl/crl_async.h>
 #include <rpl/event_stream.h>
@@ -2110,6 +2112,16 @@ void DrawSmoothCardShadow(
 	}
 }
 
+struct ActiveCardRect {
+	QRectF rect;
+	float64 radius = 0.;
+
+	[[nodiscard]] bool operator==(const ActiveCardRect &other) const {
+		return (rect == other.rect)
+			&& (std::abs(radius - other.radius) < 0.01);
+	}
+};
+
 struct HostShadowState {
 	struct CardEntry {
 		QPointer<QWidget> card;
@@ -2117,11 +2129,47 @@ struct HostShadowState {
 	};
 	std::vector<CardEntry> cards;
 	Ui::RpWidget *overlay = nullptr;
+	QPixmap cache;
+	QSize cacheSize;
+	qreal cacheDpr = 0.;
+	bool cacheDark = false;
+	std::vector<ActiveCardRect> cacheCards;
+	QRegion lastMask;
+	Fn<void()> syncMask;
 };
 
 [[nodiscard]] base::flat_map<QWidget*, HostShadowState*> &HostShadowStates() {
 	static base::flat_map<QWidget*, HostShadowState*> map;
 	return map;
+}
+
+[[nodiscard]] std::vector<ActiveCardRect> CollectActiveCards(
+		QWidget *host,
+		HostShadowState *state) {
+	auto activeCards = std::vector<ActiveCardRect>();
+	auto &entries = state->cards;
+	entries.erase(
+		std::remove_if(entries.begin(), entries.end(), [](const auto &e) {
+			return e.card.isNull();
+		}),
+		entries.end());
+	for (const auto &entry : entries) {
+		const auto w = entry.card.data();
+		if (!w
+			|| !w->isVisible()
+			|| w->parentWidget() != host
+			|| w->y() <= 0
+			|| w->width() < 2
+			|| w->height() < 2) {
+			continue;
+		}
+		const auto rect = QRectF(w->geometry());
+		const auto r = std::min(
+			float64(style::ConvertScale(entry.radiusDp)),
+			std::min(rect.width(), rect.height()) / 2.);
+		activeCards.push_back({ rect, r });
+	}
+	return activeCards;
 }
 
 [[nodiscard]] Ui::RpWidget *RegisterCardForHostShadow(
@@ -2148,6 +2196,31 @@ struct HostShadowState {
 			HostShadowStates().erase(host);
 		});
 
+		const auto updateHostMask = [host, overlay, state] {
+			if (!overlay->isVisible() || overlay->size().isEmpty()) {
+				return;
+			}
+			const auto activeCards = CollectActiveCards(host, state);
+			QRegion mask(overlay->rect());
+			for (const auto &c : activeCards) {
+				const auto rInt = int(std::ceil(c.radius)) + 2;
+				const auto aligned = c.rect.toAlignedRect();
+				const auto innerH = aligned.adjusted(rInt, 2, -rInt, -2);
+				const auto innerV = aligned.adjusted(2, rInt, -2, -rInt);
+				if (innerH.isValid()) {
+					mask -= innerH;
+				}
+				if (innerV.isValid()) {
+					mask -= innerV;
+				}
+			}
+			if (mask != state->lastMask) {
+				state->lastMask = mask;
+				overlay->setMask(mask);
+			}
+		};
+		state->syncMask = updateHostMask;
+
 		const auto syncOverlay = [=] {
 			const auto active = ThemeManager::Instance().floatingPanels()
 				&& (Caelestia::PanelEdgeStyle() == 0);
@@ -2159,6 +2232,7 @@ struct HostShadowState {
 				overlay->setVisible(active);
 			}
 			if (active) {
+				updateHostMask();
 				overlay->update();
 			}
 		};
@@ -2201,36 +2275,11 @@ struct HostShadowState {
 		overlay->paintRequest(
 		) | rpl::on_next([=](QRect clip) {
 			if (!ThemeManager::Instance().floatingPanels()
-				|| Caelestia::PanelEdgeStyle() != 0) {
+				|| Caelestia::PanelEdgeStyle() != 0
+				|| overlay->size().isEmpty()) {
 				return;
 			}
-			struct ActiveCard {
-				QRectF rect;
-				float64 radius = 0.;
-			};
-			auto activeCards = std::vector<ActiveCard>();
-			auto &entries = state->cards;
-			entries.erase(
-				std::remove_if(entries.begin(), entries.end(), [](const auto &e) {
-					return e.card.isNull();
-				}),
-				entries.end());
-			for (const auto &entry : entries) {
-				const auto w = entry.card.data();
-				if (!w
-					|| !w->isVisible()
-					|| w->parentWidget() != host
-					|| w->y() <= 0
-					|| w->width() < 2
-					|| w->height() < 2) {
-					continue;
-				}
-				const auto rect = QRectF(w->geometry());
-				const auto r = std::min(
-					float64(style::ConvertScale(entry.radiusDp)),
-					std::min(rect.width(), rect.height()) / 2.);
-				activeCards.push_back({ rect, r });
-			}
+			const auto activeCards = CollectActiveCards(host, state);
 			if (activeCards.empty()) {
 				return;
 			}
@@ -2242,23 +2291,49 @@ struct HostShadowState {
 					return;
 				}
 			}
-			QPainterPath outsideClip;
-			outsideClip.setFillRule(Qt::OddEvenFill);
-			outsideClip.addRect(QRectF(overlay->rect()));
-			for (const auto &c : activeCards) {
-				outsideClip.addRoundedRect(c.rect, c.radius, c.radius);
+			const auto dpr = overlay->devicePixelRatioF();
+			const auto dark = ThemeManager::Instance().currentScheme().dark;
+			if (state->cache.isNull()
+				|| state->cacheSize != overlay->size()
+				|| state->cacheDpr != dpr
+				|| state->cacheDark != dark
+				|| state->cacheCards != activeCards) {
+				const auto pxW = std::max(1, qRound(overlay->width() * dpr));
+				const auto pxH = std::max(1, qRound(overlay->height() * dpr));
+				QPixmap pm(pxW, pxH);
+				pm.setDevicePixelRatio(dpr);
+				pm.fill(Qt::transparent);
+
+				QPainterPath outsideClip;
+				outsideClip.setFillRule(Qt::OddEvenFill);
+				outsideClip.addRect(QRectF(overlay->rect()));
+				for (const auto &c : activeCards) {
+					outsideClip.addRoundedRect(c.rect, c.radius, c.radius);
+				}
+				QPainter pmPainter(&pm);
+				PainterHighQualityEnabler hq(pmPainter);
+				pmPainter.setClipPath(outsideClip, Qt::IntersectClip);
+				pmPainter.setBrush(Qt::NoBrush);
+				for (const auto &c : activeCards) {
+					DrawSmoothCardShadow(pmPainter, c.rect, c.radius, dark);
+				}
+				pmPainter.end();
+
+				state->cache = std::move(pm);
+				state->cacheSize = overlay->size();
+				state->cacheDpr = dpr;
+				state->cacheDark = dark;
+				state->cacheCards = activeCards;
 			}
 			QPainter p(overlay);
-			PainterHighQualityEnabler hq(p);
-			p.setClipPath(outsideClip, Qt::IntersectClip);
-			p.setBrush(Qt::NoBrush);
-			const auto dark = ThemeManager::Instance().currentScheme().dark;
-			const auto pad = float64(style::ConvertScale(10));
-			for (const auto &c : activeCards) {
-				if (c.rect.adjusted(-pad, -pad, pad, pad).intersects(clipF)) {
-					DrawSmoothCardShadow(p, c.rect, c.radius, dark);
-				}
-			}
+			p.drawPixmap(
+				clip,
+				state->cache,
+				QRectF(
+					clip.x() * dpr,
+					clip.y() * dpr,
+					clip.width() * dpr,
+					clip.height() * dpr));
 		}, overlay->lifetime());
 
 		syncOverlay();
@@ -2270,6 +2345,9 @@ struct HostShadowState {
 		[&](const auto &e) { return e.card.data() == card.get(); });
 	if (!already) {
 		state->cards.push_back({ card.get(), radiusDp });
+	}
+	if (state->syncMask) {
+		state->syncMask();
 	}
 	state->overlay->update();
 	return state->overlay;
@@ -2296,18 +2374,34 @@ void AttachCardOverlay(
 	overlay->setAttribute(Qt::WA_NoSystemBackground);
 	overlay->setAttribute(Qt::WA_OpaquePaintEvent, false);
 
+	struct CardOverlayCache {
+		QPixmap cache;
+		QSize size;
+		qreal dpr = 0.;
+		QColor surface;
+		QColor outline;
+		int edgeStyle = -1;
+		bool dark = false;
+		QRegion lastMask;
+	};
+	const auto cache = overlay->lifetime().make_state<CardOverlayCache>();
+
 	class OverlayEventFilter final : public QObject {
 	public:
 		OverlayEventFilter(
 			not_null<QWidget*> parentWidget,
 			not_null<Ui::RpWidget*> overlayWidget,
 			QPointer<Ui::RpWidget> hostShadowWidget,
-			QMargins insetDp)
+			QMargins insetDp,
+			int radiusDp,
+			CardOverlayCache *cache)
 		: QObject(overlayWidget.get())
 		, _parent(parentWidget)
 		, _overlay(overlayWidget)
 		, _hostShadow(std::move(hostShadowWidget))
-		, _insetDp(insetDp) {
+		, _insetDp(insetDp)
+		, _radiusDp(radiusDp)
+		, _cache(cache) {
 		}
 
 		void sync() {
@@ -2327,10 +2421,45 @@ void AttachCardOverlay(
 				_overlay->setVisible(active);
 			}
 			if (active) {
+				const auto inset = QMargins(
+					style::ConvertScale(_insetDp.left()),
+					style::ConvertScale(_insetDp.top()),
+					style::ConvertScale(_insetDp.right()),
+					style::ConvertScale(_insetDp.bottom()));
+				const auto cardRectInt = targetRect.marginsRemoved(inset);
+				QRegion mask(targetRect);
+				if (cardRectInt.isValid()
+					&& cardRectInt.width() >= 2
+					&& cardRectInt.height() >= 2) {
+					const auto r = std::min(
+						float64(style::ConvertScale(_radiusDp)),
+						std::min(cardRectInt.width(), cardRectInt.height()) / 2.);
+					const auto rInt = int(std::ceil(r)) + 2;
+					const auto innerH = cardRectInt.adjusted(rInt, 2, -rInt, -2);
+					const auto innerV = cardRectInt.adjusted(2, rInt, -2, -rInt);
+					if (innerH.isValid()) {
+						mask -= innerH;
+					}
+					if (innerV.isValid()) {
+						mask -= innerV;
+					}
+				}
+				if (mask != _cache->lastMask) {
+					_cache->lastMask = mask;
+					_overlay->setMask(mask);
+				}
 				_overlay->raise();
 				_overlay->update();
 			}
 			if (_hostShadow) {
+				if (const auto host = _parent->parentWidget()) {
+					auto &states = HostShadowStates();
+					if (const auto it = states.find(host); it != states.end()) {
+						if (it->second->syncMask) {
+							it->second->syncMask();
+						}
+					}
+				}
 				_hostShadow->update();
 			}
 		}
@@ -2364,6 +2493,8 @@ void AttachCardOverlay(
 		not_null<Ui::RpWidget*> _overlay;
 		QPointer<Ui::RpWidget> _hostShadow;
 		QMargins _insetDp;
+		int _radiusDp = 28;
+		CardOverlayCache *_cache = nullptr;
 		bool _syncing = false;
 
 	};
@@ -2372,7 +2503,9 @@ void AttachCardOverlay(
 		parent,
 		overlay,
 		hostShadow,
-		insetDp);
+		insetDp,
+		radiusDp,
+		cache);
 	parent->installEventFilter(filter);
 
 	ThemeManager::Instance().layoutChanges(
@@ -2393,7 +2526,10 @@ void AttachCardOverlay(
 	}, overlay->lifetime());
 
 	overlay->paintRequest(
-	) | rpl::on_next([=] {
+	) | rpl::on_next([=](QRect clip) {
+		if (overlay->size().isEmpty()) {
+			return;
+		}
 		const auto inset = QMargins(
 			style::ConvertScale(insetDp.left()),
 			style::ConvertScale(insetDp.top()),
@@ -2405,41 +2541,76 @@ void AttachCardOverlay(
 			|| cardRect.height() < 2.) {
 			return;
 		}
-		const auto r = std::min(
-			float64(style::ConvertScale(radiusDp)),
-			std::min(cardRect.width(), cardRect.height()) / 2.);
-		QPainter p(overlay);
-		PainterHighQualityEnabler hq(p);
-		QPainterPath maskPath;
-		maskPath.setFillRule(Qt::OddEvenFill);
-		maskPath.addRect(QRectF(overlay->rect()));
-		maskPath.addRoundedRect(cardRect, r, r);
-		p.setPen(Qt::NoPen);
-		p.setBrush(ThemeManager::Instance().surfaceColor());
-		p.drawPath(maskPath);
+		const auto surface = ThemeManager::Instance().surfaceColor();
+		const auto outline = ThemeManager::Instance().outlineVariantColor();
 		const auto edgeStyle = Caelestia::PanelEdgeStyle();
-		if (edgeStyle == 0) {
-			const auto dark = ThemeManager::Instance().currentScheme().dark;
-			if (!insetDp.isNull()) {
-				p.save();
-				p.setClipPath(maskPath, Qt::IntersectClip);
-				p.setBrush(Qt::NoBrush);
-				DrawSmoothCardShadow(p, cardRect, r, dark);
-				p.restore();
+		const auto dark = ThemeManager::Instance().currentScheme().dark;
+		const auto dpr = overlay->devicePixelRatioF();
+		if (cache->cache.isNull()
+			|| cache->size != overlay->size()
+			|| cache->dpr != dpr
+			|| cache->surface != surface
+			|| cache->outline != outline
+			|| cache->edgeStyle != edgeStyle
+			|| cache->dark != dark) {
+			const auto r = std::min(
+				float64(style::ConvertScale(radiusDp)),
+				std::min(cardRect.width(), cardRect.height()) / 2.);
+			const auto pxW = std::max(1, qRound(overlay->width() * dpr));
+			const auto pxH = std::max(1, qRound(overlay->height() * dpr));
+			QPixmap pm(pxW, pxH);
+			pm.setDevicePixelRatio(dpr);
+			pm.fill(Qt::transparent);
+
+			QPainter pmPainter(&pm);
+			PainterHighQualityEnabler hq(pmPainter);
+			QPainterPath maskPath;
+			maskPath.setFillRule(Qt::OddEvenFill);
+			maskPath.addRect(QRectF(overlay->rect()));
+			maskPath.addRoundedRect(cardRect, r, r);
+			pmPainter.setPen(Qt::NoPen);
+			pmPainter.setBrush(surface);
+			pmPainter.drawPath(maskPath);
+			if (edgeStyle == 0) {
+				if (!insetDp.isNull()) {
+					pmPainter.save();
+					pmPainter.setClipPath(maskPath, Qt::IntersectClip);
+					pmPainter.setBrush(Qt::NoBrush);
+					DrawSmoothCardShadow(pmPainter, cardRect, r, dark);
+					pmPainter.restore();
+				}
+				auto innerDepth = QColor(0, 0, 0, dark ? 18 : 12);
+				pmPainter.setBrush(Qt::NoBrush);
+				pmPainter.setPen(QPen(innerDepth, std::max(1., float64(st::lineWidth))));
+				pmPainter.drawRoundedRect(cardRect.adjusted(0.5, 0.5, -0.5, -0.5), r, r);
+			} else if (edgeStyle == 1) {
+				auto border = outline;
+				if (border.isValid()) {
+					border.setAlphaF(dark ? 0.18 : 0.12);
+					pmPainter.setBrush(Qt::NoBrush);
+					pmPainter.setPen(QPen(border, std::max(1., float64(st::lineWidth))));
+					pmPainter.drawRoundedRect(cardRect.adjusted(0.5, 0.5, -0.5, -0.5), r, r);
+				}
 			}
-			auto innerDepth = QColor(0, 0, 0, dark ? 18 : 12);
-			p.setBrush(Qt::NoBrush);
-			p.setPen(QPen(innerDepth, std::max(1., float64(st::lineWidth))));
-			p.drawRoundedRect(cardRect.adjusted(0.5, 0.5, -0.5, -0.5), r, r);
-		} else if (edgeStyle == 1) {
-			auto border = ThemeManager::Instance().outlineVariantColor();
-			if (border.isValid()) {
-				border.setAlphaF(ThemeManager::Instance().currentScheme().dark ? 0.18 : 0.12);
-				p.setBrush(Qt::NoBrush);
-				p.setPen(QPen(border, std::max(1., float64(st::lineWidth))));
-				p.drawRoundedRect(cardRect.adjusted(0.5, 0.5, -0.5, -0.5), r, r);
-			}
+			pmPainter.end();
+
+			cache->cache = std::move(pm);
+			cache->size = overlay->size();
+			cache->dpr = dpr;
+			cache->surface = surface;
+			cache->outline = outline;
+			cache->edgeStyle = edgeStyle;
+			cache->dark = dark;
 		}
+		QPainter p(overlay);
+		p.drawPixmap(
+			clip,
+			cache->cache,
+			QRectF(
+				clip.x() * dpr,
+				clip.y() * dpr,
+				clip.width() * dpr,
+				clip.height() * dpr));
 	}, overlay->lifetime());
 
 	filter->sync();

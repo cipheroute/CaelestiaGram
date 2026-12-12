@@ -116,6 +116,8 @@ namespace {
 
 struct DialogsNarrowAnimState {
 	bool narrowMorphAnim = false;
+	int targetWidth = 0;
+	int lastWindowWidth = 0;
 };
 
 [[nodiscard]] base::flat_map<const MainWidget*, DialogsNarrowAnimState> &sDialogsNarrowAnim() {
@@ -2891,17 +2893,52 @@ void MainWidget::updateControlsGeometry() {
 			&& (_dialogsWidth < smallThreshold);
 		const auto crossedNarrowWide = !isOneColumn() && (wasSmall != nowSmall);
 		auto &animState = sDialogsNarrowAnim()[this];
-		if (crossedNarrowWide
+		const auto sameWindowWidth = (animState.lastWindowWidth == width());
+		const auto canAnimate = isVisible()
+			&& sameWindowWidth
+			&& !isOneColumn()
 			&& anim::ExpressiveEnabled()
-			&& !anim::Disabled()
+			&& !anim::Disabled();
+		if (!sameWindowWidth || isOneColumn()) {
+			_a_dialogsWidth.stop();
+			animState.narrowMorphAnim = false;
+			animState.targetWidth = _dialogsWidth;
+			_dialogs->stopWidthAnimation();
+		} else if (crossedNarrowWide
+			&& canAnimate
 			&& (prevRenderedWidth != _dialogsWidth)) {
 			animState.narrowMorphAnim = true;
+			animState.targetWidth = _dialogsWidth;
 			_a_dialogsWidth.start(
 				[this] { updateControlsGeometry(); },
 				prevRenderedWidth,
 				_dialogsWidth,
 				280,
 				anim::expressiveSpatial);
+		} else if (animState.narrowMorphAnim
+			&& canAnimate
+			&& (_dialogsWidth != animState.targetWidth)) {
+			animState.targetWidth = _dialogsWidth;
+			_a_dialogsWidth.start(
+				[this] { updateControlsGeometry(); },
+				prevRenderedWidth,
+				_dialogsWidth,
+				200,
+				anim::transition(anim::emphasizedDecelerate));
+		} else if (canAnimate
+			&& (prevTargetWidth > 0)
+			&& (_dialogsWidth > 0)
+			&& (_dialogsWidth != prevTargetWidth)
+			&& (std::abs(_dialogsWidth - prevRenderedWidth)
+				>= style::ConvertScale(10))) {
+			animState.narrowMorphAnim = true;
+			animState.targetWidth = _dialogsWidth;
+			_a_dialogsWidth.start(
+				[this] { updateControlsGeometry(); },
+				prevRenderedWidth,
+				_dialogsWidth,
+				200,
+				anim::transition(anim::emphasizedDecelerate));
 		} else {
 			if (_controller->columns().dialogsWidthRatio(nochat) > 0
 				&& !animState.narrowMorphAnim) {
@@ -2909,9 +2946,11 @@ void MainWidget::updateControlsGeometry() {
 			}
 			if (!_a_dialogsWidth.animating()) {
 				animState.narrowMorphAnim = false;
+				animState.targetWidth = _dialogsWidth;
 				_dialogs->stopWidthAnimation();
 			}
 		}
+		animState.lastWindowWidth = width();
 	}
 	if (isThreeColumn()) {
 		if (!_thirdSection
@@ -3265,7 +3304,10 @@ void MainWidget::updateDialogsWidthAnimated() {
 		&& (_dialogsWidth != dialogsWidth
 			|| _a_dialogsWidth.animating())) {
 		if (anim::ExpressiveEnabled() && !anim::Disabled()) {
-			sDialogsNarrowAnim()[this].narrowMorphAnim = true;
+			auto &animState = sDialogsNarrowAnim()[this];
+			animState.narrowMorphAnim = true;
+			animState.targetWidth = _dialogsWidth;
+			animState.lastWindowWidth = width();
 			_a_dialogsWidth.start(
 				[this] { updateControlsGeometry(); },
 				startWidth,

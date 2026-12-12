@@ -101,16 +101,16 @@ const char kOptionAutoScrollInactiveChat[]
 	switch (shapeIdx % 6) {
 	case 0: // SoftBurst (10-lobe)
 		return 0.84 + 0.16 * std::cos(10.0 * theta);
-	case 1: // Cookie 4-sided
-		return 0.86 + 0.14 * std::cos(4.0 * theta);
-	case 2: // Sunny (8-lobe)
-		return 0.87 + 0.13 * std::cos(8.0 * theta);
-	case 3: // Soft Pentagon
-		return 0.89 + 0.11 * std::cos(5.0 * theta);
-	case 4: // Cookie 6-sided
-		return 0.88 + 0.12 * std::cos(6.0 * theta);
-	default: // Circle / Oval
-		return 0.96 + 0.04 * std::cos(2.0 * theta);
+	case 1: // Cookie-6
+		return 0.85 + 0.15 * std::cos(6.0 * theta);
+	case 2: // Sun-8
+		return 0.82 + 0.18 * std::cos(8.0 * theta + M_PI / 8.0);
+	case 3: // Clover-4
+		return 0.78 + 0.22 * std::cos(4.0 * theta);
+	case 4: // Rounded 6-star
+		return 0.86 + 0.14 * std::cos(6.0 * theta + M_PI / 6.0);
+	default: // Squircle
+		return 0.90 + 0.10 * std::cos(4.0 * theta + M_PI_4);
 	}
 }
 
@@ -119,7 +119,7 @@ const char kOptionAutoScrollInactiveChat[]
 		int toShape,
 		float64 progress,
 		float64 radiusPx) {
-	constexpr auto kSteps = 64;
+	constexpr auto kSteps = 128;
 	struct TrigSample {
 		float64 theta;
 		float64 cosTheta;
@@ -157,7 +157,7 @@ public:
 	: Ui::RpWidget(parent)
 	, _animation([=](crl::time now) { return onTick(now); }) {
 		setAttribute(Qt::WA_NoSystemBackground);
-		setAttribute(Qt::WA_OpaquePaintEvent, false);
+		setAttribute(Qt::WA_OpaquePaintEvent, true);
 		setGeometry(parent->rect());
 		show();
 		raise();
@@ -205,9 +205,8 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *e) override {
-		const auto ms = _elapsedMs;
-		const auto visibleMs = _indicatorRevealed
-			? std::max(0.0, ms - _revealStartMs)
+		const auto visibleMs = (_indicatorRevealed && _revealClock.isValid())
+			? float64(_revealClock.elapsed())
 			: 0.0;
 		const auto exitT = (!_indicatorRevealed || visibleMs <= kHoldMs)
 			? 0.0
@@ -219,6 +218,7 @@ protected:
 		}
 
 		const auto &theme = Caelestia::ThemeManager::Instance();
+		const auto surface = theme.surfaceColor();
 		auto p = QPainter(this);
 		if (exitT > 0.0) {
 			p.setOpacity(opacity);
@@ -226,38 +226,27 @@ protected:
 			_paintedFullOnce = true;
 			_lastPaintedSize = size();
 		}
-		p.fillRect(e->rect(), theme.surfaceColor());
+		p.fillRect(e->rect(), surface);
 
 		if (!_indicatorRevealed) {
 			return;
 		}
 
-		const auto enterT = std::clamp(visibleMs / 140.0, 0.0, 1.0);
+		const auto enterT = std::clamp(visibleMs / 220.0, 0.0, 1.0);
 		const auto enterAlpha = 1.0 - std::pow(1.0 - enterT, 3.0);
 
-		// Analytical spring matching Caelestia LoadingIndicator.qml (stiffness=180, dampingRatio=0.6).
-		constexpr auto kStepMs = 500.0;
+		constexpr auto kStepMs = 750.0;
 		const auto stepIdx = int(visibleMs / kStepMs);
-		const auto localSec = std::fmod(visibleMs, kStepMs) / 1000.0;
-		const auto wn = std::sqrt(180.0);
-		const auto zeta = 0.6;
-		const auto za = zeta * wn;
-		const auto wd = wn * std::sqrt(1.0 - zeta * zeta);
-		const auto env = std::exp(-za * localSec);
-		const auto springPos = 1.0 - env * (std::cos(wd * localSec) + (za / wd) * std::sin(wd * localSec));
-		const auto springVel = env * (wn * wn / wd) * std::sin(wd * localSec);
-		const auto maxVel = wn * std::exp(-zeta * std::acos(zeta) / std::sqrt(1.0 - zeta * zeta));
-		const auto morphProgress = std::clamp(springPos, 0.0, 1.0);
+		const auto rawT = std::fmod(visibleMs, kStepMs) / kStepMs;
+		const auto morphProgress = std::clamp(anim::sineInOut(1.0, rawT), 0.0, 1.0);
 
 		const auto baseRot = (visibleMs / 4600.0) * 360.0
-			+ float64(stepIdx) * 60.0
-			+ springPos * 60.0;
-		const auto bounceScale = (1.0 + 0.14 * (springVel / maxVel))
-			* (1.0 + 0.18 * exitEase);
+			+ (float64(stepIdx) + morphProgress) * 60.0;
+		const auto scale = (0.94 + 0.06 * enterAlpha) * (1.0 + 0.04 * exitEase);
 
 		const auto cx = width() / 2.0;
 		const auto cy = height() / 2.0 - style::ConvertScale(17);
-		const auto haloR = float64(style::ConvertScale(58)) * (1.0 + 0.05 * std::sin(visibleMs / 280.0));
+		const auto haloR = float64(style::ConvertScale(58)) * scale;
 		const auto shapeR = float64(style::ConvertScale(36));
 
 		PainterHighQualityEnabler hq(p);
@@ -270,7 +259,7 @@ protected:
 		p.save();
 		p.translate(cx, cy);
 		p.rotate(baseRot);
-		p.scale(bounceScale, bounceScale);
+		p.scale(scale, scale);
 		auto primary = theme.primaryColor();
 		primary.setAlphaF(enterAlpha);
 		p.setBrush(primary);
@@ -279,6 +268,11 @@ protected:
 
 		const auto textAlpha = std::clamp(visibleMs / 260.0, 0.0, 1.0) * enterAlpha;
 		auto labelColor = st::windowFg->c;
+		if (std::abs(labelColor.lightnessF() - surface.lightnessF()) < 0.35) {
+			labelColor = (surface.lightnessF() < 0.5)
+				? QColor(0xdd, 0xe7, 0xea)
+				: QColor(0x17, 0x1c, 0x1e);
+		}
 		labelColor.setAlphaF(0.92 * textAlpha);
 		auto titleFont = st::semiboldFont->f;
 		titleFont.setPixelSize(style::ConvertScale(16));
@@ -291,14 +285,14 @@ protected:
 	}
 
 private:
-	static constexpr auto kHoldMs = 680.0;
+	static constexpr auto kHoldMs = 560.0;
 	static constexpr auto kFadeMs = 260.0;
-	static constexpr auto kTotalMs = 940.0;
+	static constexpr auto kTotalMs = 820.0;
 
 	[[nodiscard]] QRect indicatorDirtyRect() const {
 		const auto cx = width() / 2;
 		const auto cy = height() / 2 - style::ConvertScale(17);
-		const auto halfW = style::ConvertScale(110);
+		const auto halfW = style::ConvertScale(124);
 		const auto topPad = style::ConvertScale(96);
 		const auto bottomPad = style::ConvertScale(116);
 		return QRect(
@@ -310,36 +304,41 @@ private:
 
 	bool onTick(crl::time now) {
 		if (!isVisible() || !_showClock.isValid() || size().isEmpty()) {
-			if (_wallClock.elapsed() >= 2400) {
+			if (_wallClock.elapsed() >= 3500) {
 				hide();
 				deleteLater();
 				return false;
 			}
 			return true;
 		}
-		if (_lastTickMs == 0) {
-			_lastTickMs = now;
+		if (const auto parent = parentWidget(); parent && size() != parent->size()) {
+			_paintedFullOnce = false;
+			_lastPaintedSize = {};
+			_lastResizeClock.restart();
+			setGeometry(parent->rect());
+			raise();
 			update();
 			return true;
 		}
-		_elapsedMs += std::clamp<float64>(now - _lastTickMs, 0.0, 18.0);
-		_lastTickMs = now;
 		if (!_indicatorRevealed) {
-			if ((_lastResizeClock.elapsed() >= 140) || (_showClock.elapsed() >= 300)) {
+			const auto shownMs = _showClock.elapsed();
+			const auto quietMs = _lastResizeClock.elapsed();
+			if ((shownMs >= 520 && quietMs >= 180) || shownMs >= 900) {
 				_indicatorRevealed = true;
-				_revealStartMs = _elapsedMs;
+				_revealClock.start();
 				_paintedFullOnce = false;
-			} else {
-				return true;
+				update();
 			}
+			return true;
 		}
-		const auto visibleMs = _elapsedMs - _revealStartMs;
+		const auto visibleMs = float64(_revealClock.elapsed());
 		if (visibleMs >= kHoldMs && !_exiting) {
 			_exiting = true;
 			_paintedFullOnce = false;
-			setAttribute(Qt::WA_TransparentForMouseEvents);
+			setAttribute(Qt::WA_OpaquePaintEvent, false);
+			setAttribute(Qt::WA_TransparentForMouseEvents, true);
 		}
-		if (visibleMs >= kTotalMs || _wallClock.elapsed() >= 2400) {
+		if (visibleMs >= kTotalMs) {
 			hide();
 			deleteLater();
 			return false;
@@ -356,9 +355,7 @@ private:
 	QElapsedTimer _wallClock;
 	QElapsedTimer _showClock;
 	QElapsedTimer _lastResizeClock;
-	crl::time _lastTickMs = 0;
-	float64 _elapsedMs = 0.0;
-	float64 _revealStartMs = 0.0;
+	QElapsedTimer _revealClock;
 	QSize _lastPaintedSize;
 	bool _indicatorRevealed = false;
 	bool _paintedFullOnce = false;

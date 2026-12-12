@@ -9,9 +9,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/platform/base_platform_info.h"
 #include "base/event_filter.h"
+#include "base/timer.h"
 #include "lang/lang_keys.h"
 #include "platform/platform_main_window.h"
 #include "settings.h"
+#include "ui/effects/animation_value.h"
+#include "ui/effects/animations.h"
 #include "ui/effects/radial_animation.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/rp_window.h"
@@ -20,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_window.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
@@ -33,12 +37,12 @@ RestoreShell::RestoreShell(
 	_window->setTitle(title.isEmpty() ? u"CaelestiaGram"_q : title);
 	_window->setMinimumSize(
 		QSize(st::windowShellMinWidth, st::windowShellMinHeight));
-	setupBody();
 	if (Platform::IsWindows()) {
 		// Only a native window is placed with its target screen's metrics.
 		_window->createWinId();
 	}
 	applyPosition(position);
+	setupBody();
 	base::install_event_filter(_window.get(), [=](not_null<QEvent*> e) {
 		if (e->type() == QEvent::Close) {
 			_closeRequests.fire({});
@@ -53,8 +57,39 @@ RestoreShell::~RestoreShell() = default;
 void RestoreShell::setupBody() {
 	const auto body = _window->body();
 	_content = Ui::CreateChild<Ui::RpWidget>(body.get());
+	_content->setGeometry(QRect(QPoint(), body->size()));
+
+	struct FadeState {
+		QElapsedTimer startClock;
+		base::Timer settleTimer;
+		Ui::Animations::Simple fadeIn;
+		bool ready = false;
+	};
+	const auto fade = _content->lifetime().make_state<FadeState>();
+	fade->startClock.start();
+	const auto triggerFadeIn = [=] {
+		if (fade->ready) {
+			return;
+		}
+		fade->ready = true;
+		fade->fadeIn.start(
+			[=] { _content->update(); },
+			0.,
+			1.,
+			160,
+			anim::easeOutCubic);
+	};
+	fade->settleTimer.setCallback(triggerFadeIn);
+	fade->settleTimer.callOnce(520);
+
 	body->sizeValue() | rpl::on_next([=](QSize size) {
 		_content->setGeometry(QRect(QPoint(), size));
+		if (!fade->ready && size.width() > 0 && size.height() > 0) {
+			const auto remaining = std::max<int>(
+				180,
+				520 - int(fade->startClock.elapsed()));
+			fade->settleTimer.callOnce(remaining);
+		}
 	}, _content->lifetime());
 	_loading = std::make_unique<Ui::InfiniteRadialAnimation>(
 		[=] { _content->update(); },
@@ -62,12 +97,16 @@ void RestoreShell::setupBody() {
 	_content->paintRequest() | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(_content);
 		p.fillRect(clip, st::windowBg);
-		if (_loading) {
-			const auto size = st::windowShellLoading.size;
-			const auto position = QPoint(
-				(_content->width() - size.width()) / 2,
-				(_content->height() - size.height()) / 2);
-			_loading->draw(p, position, size, _content->width());
+		if (_loading && fade->ready) {
+			const auto opacity = fade->fadeIn.value(1.);
+			if (opacity > 0.005) {
+				p.setOpacity(opacity);
+				const auto size = st::windowShellLoading.size;
+				const auto position = QPoint(
+					(_content->width() - size.width()) / 2,
+					(_content->height() - size.height()) / 2);
+				_loading->draw(p, position, size, _content->width());
+			}
 		}
 	}, _content->lifetime());
 	_content->show();

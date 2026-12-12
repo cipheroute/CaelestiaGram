@@ -3,7 +3,9 @@ This file is part of CaelestiaGram.
 */
 #include "caelestia/caelestia_theme.h"
 
+#include "caelestia/caelestia_config.h"
 #include "core/application.h"
+#include "platform/platform_specific.h"
 #include "tray.h"
 #include "ui/effects/animation_value.h"
 #include "ui/painter.h"
@@ -13,6 +15,7 @@ This file is part of CaelestiaGram.
 #include "window/themes/window_theme.h"
 
 #include <QtCore/QChildEvent>
+#include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QEvent>
 #include <QtCore/QFile>
@@ -20,7 +23,9 @@ This file is part of CaelestiaGram.
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
 #include <QtCore/QSaveFile>
+#include <QtCore/QStandardPaths>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
@@ -35,6 +40,164 @@ namespace Caelestia {
 namespace {
 
 constexpr auto kDebounceMs = crl::time(60);
+
+#ifdef Q_OS_LINUX
+[[nodiscard]] QPainterPath ParseIconSvgPath(const QString &d) {
+	QPainterPath path;
+	const auto len = d.size();
+	auto i = 0;
+	const auto skipWs = [&] {
+		while (i < len && (d[i].isSpace() || d[i] == QChar(','))) {
+			++i;
+		}
+	};
+	const auto readNumber = [&]() -> qreal {
+		skipWs();
+		const auto start = i;
+		if (i < len && (d[i] == QChar('+') || d[i] == QChar('-'))) {
+			++i;
+		}
+		while (i < len && (d[i].isDigit() || d[i] == QChar('.'))) {
+			++i;
+		}
+		return d.mid(start, i - start).toDouble();
+	};
+	QChar cmd;
+	while (i < len) {
+		skipWs();
+		if (i >= len) {
+			break;
+		}
+		if (d[i].isLetter()) {
+			cmd = d[i++];
+		}
+		switch (cmd.toLatin1()) {
+		case 'M': {
+			const auto x = readNumber();
+			const auto y = readNumber();
+			path.moveTo(x, y);
+			cmd = QChar('L');
+			break;
+		}
+		case 'L': {
+			const auto x = readNumber();
+			const auto y = readNumber();
+			path.lineTo(x, y);
+			break;
+		}
+		case 'C': {
+			const auto x1 = readNumber();
+			const auto y1 = readNumber();
+			const auto x2 = readNumber();
+			const auto y2 = readNumber();
+			const auto x = readNumber();
+			const auto y = readNumber();
+			path.cubicTo(x1, y1, x2, y2, x, y);
+			break;
+		}
+		case 'Z':
+		case 'z':
+			path.closeSubpath();
+			break;
+		default:
+			++i;
+			break;
+		}
+	}
+	return path;
+}
+
+void UpdateDynamicAppIcon(QColor bodyColor, QColor primaryColor) {
+	if (!bodyColor.isValid() || !primaryColor.isValid()) {
+		return;
+	}
+	static QColor lastBody;
+	static QColor lastPrimary;
+	if (lastBody == bodyColor && lastPrimary == primaryColor) {
+		return;
+	}
+	lastBody = bodyColor;
+	lastPrimary = primaryColor;
+
+	struct LogoPaths {
+		QPainterPath whiteBody;
+		QPainterPath upperC;
+		QPainterPath star1;
+		QPainterPath star2;
+		QPainterPath star3;
+		QRectF bounds;
+	};
+	static const LogoPaths paths = [] {
+		LogoPaths r;
+		r.whiteBody = ParseIconSvgPath(
+			u"M759.77 386.377 C768.178 384.176 777.088 387.2 782.42 394.063 C787.753 400.926 788.481 410.307 784.271 417.91 L644.796 669.818 C641.518 675.74 635.759 679.883 629.102 681.109 C622.445 682.336 615.589 680.517 610.415 676.153 L564.929 637.784 C541.402 617.95 509.79 610.605 479.929 618.036 C461.974 622.505 445.039 626.561 427.035 630.828 C407.561 635.453 392.413 650.751 387.979 670.269 C383.544 689.788 390.597 710.129 406.161 722.714 C454.862 762.07 517.671 779.531 579.697 770.957 C641.722 762.382 697.439 728.536 733.636 677.443 C738.939 669.959 749.145 667.885 756.948 672.706 C764.751 677.527 767.463 687.583 763.142 695.674 C724.072 768.834 655.678 821.88 575.098 841.521 C494.518 861.161 409.386 845.535 341.034 798.558 C283.539 759.043 236.908 722.615 168.1 711.1 C91.337 698.254 114.267 671.614 171.72 649.56 C259.324 615.932 340.474 598.472 428.425 577.474 C438.06 575.174 445.579 567.646 447.866 558.008 C450.154 548.37 446.821 538.266 439.247 531.881 L408.581 506.014 C403.722 501.916 401.552 495.451 402.954 489.251 C404.356 483.051 409.096 478.149 415.245 476.54 Z M683.513 435.333 L462.152 493.264 C458.228 494.291 455.203 497.419 454.309 501.376 C453.415 505.333 454.8 509.458 457.902 512.073 L510.213 556.175 C514.241 559.57 520.034 559.875 524.395 556.921 L688.302 445.894 C690.674 444.287 691.543 441.205 690.36 438.595 C689.177 435.985 686.285 434.608 683.513 435.333 Z M726.345 441.522 L547.561 568.42 C544.593 570.527 542.767 573.889 542.616 577.525 C542.464 581.161 544.005 584.663 546.787 587.009 L612.9 642.747 C615.384 644.841 618.675 645.713 621.87 645.124 C625.064 644.535 627.828 642.546 629.401 639.704 L734.896 449.168 C736.226 446.766 735.717 443.764 733.671 441.934 C731.624 440.104 728.583 439.933 726.345 441.522 Z"_q);
+		r.upperC = ParseIconSvgPath(
+			u"M343.617 580.453 C290.224 593.463 240.131 606.995 188.392 625.522 C184.814 626.803 183.613 622.791 185.052 620.489 C210.286 580.105 211.037 546.965 220.531 500.302 C239.838 405.404 305.027 326.297 394.485 289.208 C483.943 252.119 585.982 261.894 666.771 315.292 C674.043 320.097 676.312 329.737 671.947 337.281 C667.582 344.826 658.095 347.663 650.304 343.755 C586.286 311.641 510.858 311.666 446.862 343.825 C382.867 375.983 337.831 436.491 325.394 507.023 C320.373 535.5 331.474 550.277 343.756 573.377 C345.456 576.573 347.31 579.553 343.617 580.453 Z"_q);
+		r.star1 = ParseIconSvgPath(
+			u"M747.3 157.693 C753.193 198.279 775.517 221.658 814.27 227.83 C775.517 234.002 753.193 257.381 747.3 297.967 C741.407 257.381 719.083 234.002 680.33 227.83 C719.083 221.658 741.407 198.279 747.3 157.693 Z"_q);
+		r.star2 = ParseIconSvgPath(
+			u"M868.57 264.03 C872.154 288.12 885.729 301.997 909.295 305.66 C885.729 309.323 872.154 323.2 868.57 347.29 C864.986 323.2 851.411 309.323 827.845 305.66 C851.411 301.997 864.986 288.12 868.57 264.03 Z"_q);
+		r.star3 = ParseIconSvgPath(
+			u"M866.76 653.633 C869.388 671.176 879.343 681.282 896.625 683.95 C879.343 686.618 869.388 696.724 866.76 714.268 C864.132 696.724 854.177 686.618 836.895 683.95 C854.177 681.282 864.132 671.176 866.76 653.633 Z"_q);
+		r.bounds = r.whiteBody.boundingRect()
+			.united(r.upperC.boundingRect())
+			.united(r.star1.boundingRect())
+			.united(r.star2.boundingRect())
+			.united(r.star3.boundingRect());
+		return r;
+	}();
+
+	constexpr auto kSize = 256;
+	QImage img(kSize, kSize, QImage::Format_ARGB32_Premultiplied);
+	img.fill(Qt::transparent);
+
+	QPainter p(&img);
+	p.setRenderHint(QPainter::Antialiasing, true);
+	p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+	const auto maxDim = std::max(paths.bounds.width(), paths.bounds.height());
+	const auto pad = float64(kSize) * 0.04;
+	const auto scale = (maxDim > 0.)
+		? ((float64(kSize) - 2.0 * pad) / maxDim)
+		: 1.0;
+
+	p.translate(float64(kSize) / 2.0, float64(kSize) / 2.0);
+	p.scale(scale, scale);
+	p.translate(-paths.bounds.center().x(), -paths.bounds.center().y());
+	p.setPen(Qt::NoPen);
+	p.setBrush(bodyColor);
+	p.drawPath(paths.whiteBody);
+	p.setBrush(primaryColor);
+	p.drawPath(paths.upperC);
+	p.drawPath(paths.star1);
+	p.drawPath(paths.star2);
+	p.drawPath(paths.star3);
+	p.end();
+
+	const auto dataDir = QStandardPaths::writableLocation(
+		QStandardPaths::GenericDataLocation);
+	if (dataDir.isEmpty()) {
+		return;
+	}
+	const auto appsDir = dataDir + u"/icons/hicolor/256x256/apps"_q;
+	QDir().mkpath(appsDir);
+
+	const auto saveTo = [&](const QString &path) {
+		auto file = QSaveFile(path);
+		if (file.open(QIODevice::WriteOnly)) {
+			img.save(&file, "PNG");
+			file.commit();
+		}
+	};
+
+	const auto appIconPath = appsDir + u'/' + Platform::ApplicationIconName() + u".png"_q;
+	saveTo(appIconPath);
+	const auto shortPath = appsDir + u"/caelestiagram.png"_q;
+	if (shortPath != appIconPath) {
+		saveTo(shortPath);
+	}
+}
+#endif // Q_OS_LINUX
 
 enum class ParseResult {
 	Parsed,
@@ -351,9 +514,14 @@ struct ThemeManager::Impl {
 	base::Timer reloadTimer;
 	int parseRetries = 0;
 	QByteArray lastSchemeBytes;
+	QDateTime lastSchemeMtime;
+	qint64 lastSchemeSize = -1;
 	std::optional<bool> lastSchemeMissing;
 	bool schemeBytesChanged = true;
 	std::optional<QColor> adaptiveAccentOverride;
+	mutable bool applyingPalette = false;
+	mutable bool reapplyPending = false;
+	rpl::lifetime lifetime;
 
 	void loadConfig();
 	void saveConfig() const;
@@ -465,11 +633,14 @@ void ThemeManager::Impl::ensureWatcherPaths(bool reattachFile) {
 }
 
 ParseResult ThemeManager::Impl::parseSchemeFile() {
-	if (!QFileInfo::exists(schemePath)) {
+	const auto info = QFileInfo(schemePath);
+	if (!info.exists()) {
 		parseRetries = 0;
 		schemeBytesChanged = (lastSchemeMissing != true);
 		lastSchemeMissing = true;
 		lastSchemeBytes.clear();
+		lastSchemeMtime = {};
+		lastSchemeSize = -1;
 		if (!schemeBytesChanged) {
 			return ParseResult::MissingFile;
 		}
@@ -486,6 +657,14 @@ ParseResult ThemeManager::Impl::parseSchemeFile() {
 		return ParseResult::MissingFile;
 	}
 
+	if (lastSchemeMissing == false
+		&& info.lastModified() == lastSchemeMtime
+		&& info.size() == lastSchemeSize) {
+		parseRetries = 0;
+		schemeBytesChanged = false;
+		return ParseResult::Parsed;
+	}
+
 	QFile file(schemePath);
 	if (!file.open(QIODevice::ReadOnly)) {
 		return ParseResult::TransientError;
@@ -494,6 +673,8 @@ ParseResult ThemeManager::Impl::parseSchemeFile() {
 	const auto rawBytes = file.readAll();
 	if (lastSchemeMissing == false && rawBytes == lastSchemeBytes) {
 		parseRetries = 0;
+		lastSchemeMtime = info.lastModified();
+		lastSchemeSize = info.size();
 		schemeBytesChanged = false;
 		return ParseResult::Parsed;
 	}
@@ -505,6 +686,8 @@ ParseResult ThemeManager::Impl::parseSchemeFile() {
 	parseRetries = 0;
 	lastSchemeMissing = false;
 	lastSchemeBytes = rawBytes;
+	lastSchemeMtime = info.lastModified();
+	lastSchemeSize = info.size();
 	schemeBytesChanged = true;
 
 	const auto root = doc.object();
@@ -648,6 +831,8 @@ Md3Tokens ThemeManager::Impl::effectiveTokens() const {
 }
 
 void ThemeManager::Impl::applyPalette() const {
+	applyingPalette = true;
+	const auto guard = gsl::finally([&] { applyingPalette = false; });
 	const auto dark = scheme.current().dark;
 	Md3Tokens t = effectiveTokens();
 	if (dark) {
@@ -1509,6 +1694,9 @@ void ThemeManager::Impl::applyPalette() const {
 		background->saveAdjustableColors();
 	}
 	style::NotifyPaletteChanged();
+#ifdef Q_OS_LINUX
+	UpdateDynamicAppIcon(t.onSurface, t.primary);
+#endif // Q_OS_LINUX
 	if (Core::IsAppLaunched()) {
 		Core::App().tray().updateIconCounters();
 	}
@@ -1549,7 +1737,7 @@ void ThemeManager::start() {
 		&QFileSystemWatcher::directoryChanged,
 		&_impl->watcher,
 		[scheduleReload](const QString &) {
-			scheduleReload(true);
+			scheduleReload(false);
 		});
 	QObject::connect(
 		&_impl->watcher,
@@ -1563,6 +1751,21 @@ void ThemeManager::start() {
 	if (_impl->liveSchemeSync) {
 		_impl->applyPalette();
 	}
+
+	style::PaletteChanged(
+	) | rpl::on_next([this] {
+		if (!_impl->applyingPalette
+			&& _impl->liveSchemeSync
+			&& !_impl->reapplyPending) {
+			_impl->reapplyPending = true;
+			InvokeQueued(&_impl->watcher, [this] {
+				_impl->reapplyPending = false;
+				if (_impl->liveSchemeSync && !_impl->applyingPalette) {
+					_impl->applyPalette();
+				}
+			});
+		}
+	}, _impl->lifetime);
 }
 
 void ThemeManager::reloadSchemeNow() {
@@ -1575,9 +1778,7 @@ void ThemeManager::reloadSchemeNow() {
 		}
 		return;
 	}
-	if (_impl->schemeBytesChanged) {
-		_impl->applyPalette();
-	}
+	_impl->applyPalette();
 }
 
 void ThemeManager::applyNow() {
@@ -1791,6 +1992,214 @@ QColor ThemeManager::outlineVariantColor() const {
 	return _impl->tokens.outlineVariant;
 }
 
+namespace {
+
+void DrawSmoothCardShadow(
+		QPainter &p,
+		const QRectF &cardRect,
+		float64 radius,
+		bool dark) {
+	const auto shadowRect = cardRect.translated(
+		0.,
+		float64(style::ConvertScale(1)));
+	struct ShadowRing {
+		float64 spreadDp;
+		int alphaDark;
+	};
+	constexpr auto kRings = std::array<ShadowRing, 10>{{
+		{ 8.0, 3 },
+		{ 7.2, 2 },
+		{ 6.4, 4 },
+		{ 5.6, 6 },
+		{ 4.8, 8 },
+		{ 4.0, 10 },
+		{ 3.2, 11 },
+		{ 2.4, 12 },
+		{ 1.6, 11 },
+		{ 0.8, 8 },
+	}};
+	for (const auto &ring : kRings) {
+		const auto s = float64(style::ConvertScale(ring.spreadDp));
+		const auto alpha = dark
+			? ring.alphaDark
+			: std::max(1, int(std::lround(ring.alphaDark * 0.55)));
+		p.setPen(QPen(
+			QColor(0, 0, 0, alpha),
+			s * 2.,
+			Qt::SolidLine,
+			Qt::RoundCap,
+			Qt::RoundJoin));
+		p.drawRoundedRect(shadowRect, radius, radius);
+	}
+}
+
+struct HostShadowState {
+	struct CardEntry {
+		QPointer<QWidget> card;
+		int radiusDp = 28;
+	};
+	std::vector<CardEntry> cards;
+	Ui::RpWidget *overlay = nullptr;
+};
+
+[[nodiscard]] base::flat_map<QWidget*, HostShadowState*> &HostShadowStates() {
+	static base::flat_map<QWidget*, HostShadowState*> map;
+	return map;
+}
+
+[[nodiscard]] Ui::RpWidget *RegisterCardForHostShadow(
+		not_null<QWidget*> card,
+		int radiusDp) {
+	constexpr auto kHostShadowName = "caelestia_cards_shadow_overlay";
+	const auto host = card->parentWidget();
+	if (!host) {
+		return nullptr;
+	}
+	auto &states = HostShadowStates();
+	auto state = states.contains(host) ? states[host] : nullptr;
+	if (!state) {
+		const auto overlay = Ui::CreateChild<Ui::RpWidget>(host);
+		overlay->setObjectName(QLatin1String(kHostShadowName));
+		overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
+		overlay->setAttribute(Qt::WA_NoSystemBackground);
+		overlay->setAttribute(Qt::WA_OpaquePaintEvent, false);
+
+		state = overlay->lifetime().make_state<HostShadowState>();
+		state->overlay = overlay;
+		states.emplace(host, state);
+		QObject::connect(overlay, &QObject::destroyed, [host] {
+			HostShadowStates().erase(host);
+		});
+
+		const auto syncOverlay = [=] {
+			const auto active = ThemeManager::Instance().floatingPanels()
+				&& (Caelestia::PanelEdgeStyle() == 0);
+			const auto targetRect = host->rect();
+			if (overlay->geometry() != targetRect) {
+				overlay->setGeometry(targetRect);
+			}
+			if (overlay->isVisible() != active) {
+				overlay->setVisible(active);
+			}
+			if (active) {
+				overlay->update();
+			}
+		};
+
+		class HostResizeFilter final : public QObject {
+		public:
+			HostResizeFilter(QObject *parent, Fn<void()> onSync)
+			: QObject(parent)
+			, _onSync(std::move(onSync)) {
+			}
+
+		protected:
+			bool eventFilter(QObject *watched, QEvent *event) override {
+				const auto type = event->type();
+				if (type == QEvent::Resize || type == QEvent::Show) {
+					_onSync();
+				}
+				return QObject::eventFilter(watched, event);
+			}
+
+		private:
+			Fn<void()> _onSync;
+
+		};
+		host->installEventFilter(new HostResizeFilter(overlay, syncOverlay));
+
+		ThemeManager::Instance().layoutChanges(
+		) | rpl::on_next(syncOverlay, overlay->lifetime());
+
+		style::PaletteChanged(
+		) | rpl::on_next(syncOverlay, overlay->lifetime());
+
+		Caelestia::Config::Instance().changes(
+		) | rpl::on_next([=](const QString &key) {
+			if (key == u"panel_edge_style"_q) {
+				syncOverlay();
+			}
+		}, overlay->lifetime());
+
+		overlay->paintRequest(
+		) | rpl::on_next([=](QRect clip) {
+			if (!ThemeManager::Instance().floatingPanels()
+				|| Caelestia::PanelEdgeStyle() != 0) {
+				return;
+			}
+			struct ActiveCard {
+				QRectF rect;
+				float64 radius = 0.;
+			};
+			auto activeCards = std::vector<ActiveCard>();
+			auto &entries = state->cards;
+			entries.erase(
+				std::remove_if(entries.begin(), entries.end(), [](const auto &e) {
+					return e.card.isNull();
+				}),
+				entries.end());
+			for (const auto &entry : entries) {
+				const auto w = entry.card.data();
+				if (!w
+					|| !w->isVisible()
+					|| w->parentWidget() != host
+					|| w->y() <= 0
+					|| w->width() < 2
+					|| w->height() < 2) {
+					continue;
+				}
+				const auto rect = QRectF(w->geometry());
+				const auto r = std::min(
+					float64(style::ConvertScale(entry.radiusDp)),
+					std::min(rect.width(), rect.height()) / 2.);
+				activeCards.push_back({ rect, r });
+			}
+			if (activeCards.empty()) {
+				return;
+			}
+			const auto clipF = QRectF(clip);
+			for (const auto &c : activeCards) {
+				const auto innerH = c.rect.adjusted(c.radius, 0., -c.radius, 0.);
+				const auto innerV = c.rect.adjusted(0., c.radius, 0., -c.radius);
+				if (innerH.contains(clipF) || innerV.contains(clipF)) {
+					return;
+				}
+			}
+			QPainterPath outsideClip;
+			outsideClip.setFillRule(Qt::OddEvenFill);
+			outsideClip.addRect(QRectF(overlay->rect()));
+			for (const auto &c : activeCards) {
+				outsideClip.addRoundedRect(c.rect, c.radius, c.radius);
+			}
+			QPainter p(overlay);
+			PainterHighQualityEnabler hq(p);
+			p.setClipPath(outsideClip, Qt::IntersectClip);
+			p.setBrush(Qt::NoBrush);
+			const auto dark = ThemeManager::Instance().currentScheme().dark;
+			const auto pad = float64(style::ConvertScale(10));
+			for (const auto &c : activeCards) {
+				if (c.rect.adjusted(-pad, -pad, pad, pad).intersects(clipF)) {
+					DrawSmoothCardShadow(p, c.rect, c.radius, dark);
+				}
+			}
+		}, overlay->lifetime());
+
+		syncOverlay();
+	}
+
+	const auto already = std::any_of(
+		state->cards.begin(),
+		state->cards.end(),
+		[&](const auto &e) { return e.card.data() == card.get(); });
+	if (!already) {
+		state->cards.push_back({ card.get(), radiusDp });
+	}
+	state->overlay->update();
+	return state->overlay;
+}
+
+} // namespace
+
 void AttachCardOverlay(
 		not_null<QWidget*> parent,
 		int radiusDp,
@@ -1801,6 +2210,9 @@ void AttachCardOverlay(
 			Qt::FindDirectChildrenOnly)) {
 		return;
 	}
+	const auto hostShadow = insetDp.isNull()
+		? QPointer<Ui::RpWidget>(RegisterCardForHostShadow(parent, radiusDp))
+		: QPointer<Ui::RpWidget>();
 	const auto overlay = Ui::CreateChild<Ui::RpWidget>(parent.get());
 	overlay->setObjectName(QLatin1String(kOverlayName));
 	overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -1812,10 +2224,12 @@ void AttachCardOverlay(
 		OverlayEventFilter(
 			not_null<QWidget*> parentWidget,
 			not_null<Ui::RpWidget*> overlayWidget,
+			QPointer<Ui::RpWidget> hostShadowWidget,
 			QMargins insetDp)
 		: QObject(overlayWidget.get())
 		, _parent(parentWidget)
 		, _overlay(overlayWidget)
+		, _hostShadow(std::move(hostShadowWidget))
 		, _insetDp(insetDp) {
 		}
 
@@ -1839,6 +2253,9 @@ void AttachCardOverlay(
 				_overlay->raise();
 				_overlay->update();
 			}
+			if (_hostShadow) {
+				_hostShadow->update();
+			}
 		}
 
 	protected:
@@ -1846,6 +2263,7 @@ void AttachCardOverlay(
 			if (watched == _parent) {
 				switch (event->type()) {
 				case QEvent::Show:
+				case QEvent::Hide:
 				case QEvent::Resize:
 				case QEvent::Move:
 					sync();
@@ -1867,12 +2285,17 @@ void AttachCardOverlay(
 	private:
 		not_null<QWidget*> _parent;
 		not_null<Ui::RpWidget*> _overlay;
+		QPointer<Ui::RpWidget> _hostShadow;
 		QMargins _insetDp;
 		bool _syncing = false;
 
 	};
 
-	const auto filter = new OverlayEventFilter(parent, overlay, insetDp);
+	const auto filter = new OverlayEventFilter(
+		parent,
+		overlay,
+		hostShadow,
+		insetDp);
 	parent->installEventFilter(filter);
 
 	ThemeManager::Instance().layoutChanges(
@@ -1883,6 +2306,13 @@ void AttachCardOverlay(
 	style::PaletteChanged(
 	) | rpl::on_next([filter] {
 		filter->sync();
+	}, overlay->lifetime());
+
+	Caelestia::Config::Instance().changes(
+	) | rpl::on_next([overlay](const QString &key) {
+		if (key == u"panel_edge_style"_q) {
+			overlay->update();
+		}
 	}, overlay->lifetime());
 
 	overlay->paintRequest(
@@ -1910,6 +2340,29 @@ void AttachCardOverlay(
 		p.setPen(Qt::NoPen);
 		p.setBrush(ThemeManager::Instance().surfaceColor());
 		p.drawPath(maskPath);
+		const auto edgeStyle = Caelestia::PanelEdgeStyle();
+		if (edgeStyle == 0) {
+			const auto dark = ThemeManager::Instance().currentScheme().dark;
+			if (!insetDp.isNull()) {
+				p.save();
+				p.setClipPath(maskPath, Qt::IntersectClip);
+				p.setBrush(Qt::NoBrush);
+				DrawSmoothCardShadow(p, cardRect, r, dark);
+				p.restore();
+			}
+			auto innerDepth = QColor(0, 0, 0, dark ? 18 : 12);
+			p.setBrush(Qt::NoBrush);
+			p.setPen(QPen(innerDepth, std::max(1., float64(st::lineWidth))));
+			p.drawRoundedRect(cardRect.adjusted(0.5, 0.5, -0.5, -0.5), r, r);
+		} else if (edgeStyle == 1) {
+			auto border = ThemeManager::Instance().outlineVariantColor();
+			if (border.isValid()) {
+				border.setAlphaF(ThemeManager::Instance().currentScheme().dark ? 0.18 : 0.12);
+				p.setBrush(Qt::NoBrush);
+				p.setPen(QPen(border, std::max(1., float64(st::lineWidth))));
+				p.drawRoundedRect(cardRect.adjusted(0.5, 0.5, -0.5, -0.5), r, r);
+			}
+		}
 	}, overlay->lifetime());
 
 	filter->sync();

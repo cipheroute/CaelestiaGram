@@ -419,6 +419,39 @@ HistoryWidget::HistoryWidget(
 		update();
 	}, lifetime());
 	Caelestia::AttachCardOverlay(this, 28);
+	_topBarDropShadow = Ui::CreateChild<Ui::RpWidget>(this);
+	_topBarDropShadow->setAttribute(Qt::WA_TransparentForMouseEvents);
+	_topBarDropShadow->setAttribute(Qt::WA_NoSystemBackground);
+	_topBarDropShadow->setAttribute(Qt::WA_OpaquePaintEvent, false);
+	_topBarDropShadow->hide();
+	_topBarDropShadow->paintRequest(
+	) | rpl::on_next([=] {
+		auto p = QPainter(_topBarDropShadow);
+		const auto h = _topBarDropShadow->height();
+		if (h <= 0) {
+			return;
+		}
+		const auto &theme = Caelestia::ThemeManager::Instance();
+		const auto clean = theme.cleanChatSurface();
+		const auto baseBg = clean
+			? theme.surfaceContainerLowColor()
+			: st::windowBg->c;
+		QLinearGradient grad(0, 0, 0, h);
+		if (clean) {
+			grad.setColorAt(0.0, anim::with_alpha(baseBg, 1.0));
+			grad.setColorAt(0.32, anim::with_alpha(baseBg, 0.78));
+			grad.setColorAt(0.68, anim::with_alpha(baseBg, 0.28));
+			grad.setColorAt(1.0, anim::with_alpha(baseBg, 0.0));
+		} else {
+			grad.setColorAt(0.0, QColor(0, 0, 0, 120));
+			grad.setColorAt(0.35, QColor(0, 0, 0, 60));
+			grad.setColorAt(0.72, QColor(0, 0, 0, 18));
+			grad.setColorAt(1.0, QColor(0, 0, 0, 0));
+		}
+		p.setPen(Qt::NoPen);
+		p.setBrush(grad);
+		p.drawRect(_topBarDropShadow->rect());
+	}, _topBarDropShadow->lifetime());
 
 	// The controls inside these are created in an order of their own - the
 	// top bar's selection buttons start with the one placed last, the bars
@@ -8898,7 +8931,29 @@ void HistoryWidget::updateControlsGeometry() {
 		: 0;
 	if (Caelestia::ThemeManager::Instance().floatingPanels()) {
 		_topShadow->hide();
+		if (_topBarDropShadow) {
+			const auto showDrop = (_peer != nullptr && _scroll->isVisible());
+			_topBarDropShadow->setVisible(showDrop);
+			if (showDrop) {
+				_topBarDropShadow->setGeometryToLeft(
+					_scroll->x(),
+					_scroll->y(),
+					_scroll->width(),
+					style::ConvertScale(26));
+				_topBarDropShadow->raise();
+				_topBar->raise();
+				_topBars->raise();
+				if (const auto overlay = findChild<Ui::RpWidget*>(
+						QLatin1String("caelestia_card_overlay"),
+						Qt::FindDirectChildrenOnly)) {
+					overlay->raise();
+				}
+			}
+		}
 	} else {
+		if (_topBarDropShadow) {
+			_topBarDropShadow->hide();
+		}
 		_topShadow->setGeometryToLeft(
 			topShadowLeft,
 			_topBar->bottomNoMargins(),

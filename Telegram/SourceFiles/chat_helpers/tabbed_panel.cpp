@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/flat_map.h"
 #include "base/options.h"
+#include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_theme.h"
 #include "chat_helpers/tabbed_selector.h"
 #include "core/application.h"
@@ -357,7 +358,7 @@ void TabbedPanel::paintEvent(QPaintEvent *e) {
 		const auto inner = innerRect();
 		const auto radius = PanelRadius();
 		_shadow.paint(p, inner, radius);
-		if (!inner.isEmpty()) {
+		if (!inner.isEmpty() && Caelestia::PanelEdgeStyle() == 1) {
 			auto hq = PainterHighQualityEnabler(p);
 			auto borderColor = Caelestia::ThemeManager::Instance().outlineVariantColor();
 			borderColor.setAlphaF(0.35f);
@@ -541,15 +542,17 @@ void TabbedPanel::startShowAnimation() {
 					q.drawImage(0, 0, image);
 					q.restore();
 
-					auto borderColor = Caelestia::ThemeManager::Instance().outlineVariantColor();
-					borderColor.setAlphaF(0.35f);
-					q.setPen(QPen(borderColor, 1.));
-					q.setBrush(Qt::NoBrush);
-					const auto borderRect = QRectF(inner).adjusted(-0.5, -0.5, 0.5, 0.5);
-					const auto borderRadius = std::min(
-						float64(radius) + 0.5,
-						std::min(borderRect.width(), borderRect.height()) / 2.);
-					q.drawRoundedRect(borderRect, borderRadius, borderRadius);
+					if (Caelestia::PanelEdgeStyle() == 1) {
+						auto borderColor = Caelestia::ThemeManager::Instance().outlineVariantColor();
+						borderColor.setAlphaF(0.35f);
+						q.setPen(QPen(borderColor, 1.));
+						q.setBrush(Qt::NoBrush);
+						const auto borderRect = QRectF(inner).adjusted(-0.5, -0.5, 0.5, 0.5);
+						const auto borderRadius = std::min(
+							float64(radius) + 0.5,
+							std::min(borderRect.width(), borderRect.height()) / 2.);
+						q.drawRoundedRect(borderRect, borderRadius, borderRadius);
+					}
 				}
 			}
 			if (const auto showCache = FindShowCache(this)) {

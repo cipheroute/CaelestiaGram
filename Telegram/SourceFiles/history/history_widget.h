@@ -1064,6 +1064,7 @@ private:
 	ChatHelpers::RichPasteOfferThrottle _richPasteOfferThrottle;
 
 	object_ptr<Ui::PlainShadow> _topShadow;
+	Ui::RpWidget *_topBarDropShadow = nullptr;
 	bool _inGrab = false;
 
 	int _topDelta = 0;

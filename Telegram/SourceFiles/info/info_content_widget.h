@@ -269,6 +269,8 @@ private:
 	Ui::Controls::SwipeBackResult _swipeBackData;
 	SwipeInterceptor _swipeInterceptor;
 	rpl::lifetime _swipeHandlerLifetime;
+	base::weak_qptr<Ui::RpWidget> _flexibleTopBar;
+	Fn<void()> _syncFades;
 
 };
 

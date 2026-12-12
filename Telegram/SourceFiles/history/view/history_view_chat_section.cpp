@@ -4906,10 +4906,14 @@ void ChatWidget::paintEvent(QPaintEvent *e) {
 					float64(style::ConvertScale(16)),
 					std::min(box.width(), box.height()) / 2.);
 				auto hq = PainterHighQualityEnabler(p);
-				auto borderColor = Caelestia::ThemeManager::Instance().outlineVariantColor();
-				borderColor.setAlphaF(0.4f);
 				p.setBrush(st::historyReplyBg);
-				p.setPen(QPen(borderColor, 1.));
+				if (Caelestia::PanelEdgeStyle() == 1) {
+					auto borderColor = Caelestia::ThemeManager::Instance().outlineVariantColor();
+					borderColor.setAlphaF(0.4f);
+					p.setPen(QPen(borderColor, 1.));
+				} else {
+					p.setPen(Qt::NoPen);
+				}
 				const auto strokeR = std::max(0., r - 0.5);
 				p.drawRoundedRect(
 					QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5),

@@ -274,7 +274,12 @@ ContentWidget::ContentWidget(
 			const auto scrollRect = _scroll->geometry();
 			const auto topH = style::ConvertScale(20);
 			const auto botH = style::ConvertScale(14);
-			topFade->setGeometry(scrollRect.x(), scrollRect.y(), scrollRect.width(), topH);
+			const auto topEdge = (_flexibleTopBar && _flexibleTopBar->isVisible())
+				? std::max(
+					scrollRect.y(),
+					_flexibleTopBar->y() + _flexibleTopBar->height())
+				: scrollRect.y();
+			topFade->setGeometry(scrollRect.x(), topEdge, scrollRect.width(), topH);
 			bottomFade->setGeometry(
 				scrollRect.x(),
 				scrollRect.y() + std::max(0, scrollRect.height() - botH),
@@ -282,10 +287,16 @@ ContentWidget::ContentWidget(
 				botH);
 			const auto top = _scroll->scrollTop();
 			const auto maxTop = _scroll->scrollTopMax();
-			topFade->setVisible(top > 0 && scrollRect.height() > topH);
+			topFade->setVisible(
+				top > 0
+					&& (scrollRect.y() + scrollRect.height() - topEdge) > topH);
 			bottomFade->setVisible(maxTop > 0 && top < maxTop && scrollRect.height() > botH);
 			if (topFade->isVisible()) {
-				topFade->raise();
+				if (_flexibleTopBar) {
+					topFade->stackUnder(_flexibleTopBar.get());
+				} else {
+					topFade->raise();
+				}
 				topFade->update();
 			}
 			if (bottomFade->isVisible()) {
@@ -293,6 +304,7 @@ ContentWidget::ContentWidget(
 				bottomFade->update();
 			}
 		};
+		_syncFades = syncFades;
 
 		rpl::merge(
 			_scroll->geometryChanged(),
@@ -570,6 +582,13 @@ void ContentWidget::setupFlexibleRegularScroll(
 		not_null<Ui::RpWidget*> inner,
 		not_null<Ui::RpWidget*> pinnedToTop,
 		bool abortSnapOnExternalScroll) {
+	_flexibleTopBar = pinnedToTop;
+	pinnedToTop->geometryValue(
+	) | rpl::on_next([=](QRect) {
+		if (_syncFades) {
+			_syncFades();
+		}
+	}, pinnedToTop->lifetime());
 	SetupFlexibleRegularScroll(
 		_scroll.data(),
 		inner,

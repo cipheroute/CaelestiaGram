@@ -1379,7 +1379,7 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(layout.searchRect, radius, radius);
 
 		const auto rimAlpha = 0.35 * (1.0 - _searchProg);
-		if (rimAlpha > 0.01) {
+		if (rimAlpha > 0.01 && Caelestia::PanelEdgeStyle() == 1) {
 			auto rimColor = theme.outlineVariantColor();
 			rimColor.setAlphaF(std::clamp<qreal>(rimAlpha, 0.0, 1.0));
 			p.setBrush(Qt::NoBrush);
@@ -1899,14 +1899,24 @@ Widget::Widget(
 		const auto topFade = Ui::CreateChild<Ui::RpWidget>(this);
 		topFade->setAttribute(Qt::WA_TransparentForMouseEvents);
 		topFade->show();
-		const auto syncTopFade = [=] {
+		const auto bottomFade = Ui::CreateChild<Ui::RpWidget>(this);
+		bottomFade->setAttribute(Qt::WA_TransparentForMouseEvents);
+		bottomFade->show();
+		const auto syncFades = [=] {
 			const auto fadeH = style::ConvertScale(18);
 			topFade->setGeometry(
 				_scroll->x(),
 				_scroll->y(),
 				_scroll->width(),
 				fadeH);
+			const auto botFadeH = style::ConvertScale(22);
+			bottomFade->setGeometry(
+				_scroll->x(),
+				_scroll->y() + std::max(0, _scroll->height() - botFadeH),
+				_scroll->width(),
+				botFadeH);
 			topFade->raise();
+			bottomFade->raise();
 			if (_scrollToTop) {
 				_scrollToTop->raise();
 			}
@@ -1924,13 +1934,18 @@ Widget::Widget(
 			}
 			RaiseCardOverlay(this);
 		};
-		syncTopFade();
+		syncFades();
 		_scroll->geometryChanged(
-		) | rpl::on_next(syncTopFade, topFade->lifetime());
+		) | rpl::on_next(syncFades, topFade->lifetime());
 		_scroll->scrolls(
 		) | rpl::on_next([=] {
 			topFade->update();
+			bottomFade->update();
 		}, topFade->lifetime());
+		_scroll->innerResizes(
+		) | rpl::on_next([=] {
+			bottomFade->update();
+		}, bottomFade->lifetime());
 		topFade->paintRequest(
 		) | rpl::on_next([=] {
 			if (!anim::ExpressiveEnabled()
@@ -1957,6 +1972,33 @@ Widget::Widget(
 			grad.setColorAt(1.0, anim::with_alpha(baseBg, 0.0));
 			p.fillRect(topFade->rect(), grad);
 		}, topFade->lifetime());
+		bottomFade->paintRequest(
+		) | rpl::on_next([=] {
+			if (!anim::ExpressiveEnabled()
+				|| _scroll->isHidden()
+				|| _chatsFilterSlideCanvas) {
+				return;
+			}
+			const auto remaining = _scroll->scrollTopMax() - _scroll->scrollTop();
+			const auto fadeRatio = std::clamp(
+				remaining / float64(style::ConvertScale(28)),
+				0.,
+				1.);
+			if (fadeRatio <= 0.005) {
+				return;
+			}
+			const auto baseBg = anim::color(
+				st::dialogsBg->c,
+				Caelestia::ThemeManager::Instance().surfaceContainerColor(),
+				0.18 * _childListShown.current());
+			auto p = QPainter(bottomFade);
+			auto grad = QLinearGradient(0, 0, 0, bottomFade->height());
+			grad.setColorAt(0.0, anim::with_alpha(baseBg, 0.0));
+			grad.setColorAt(0.28, anim::with_alpha(baseBg, 0.24 * fadeRatio));
+			grad.setColorAt(0.65, anim::with_alpha(baseBg, 0.72 * fadeRatio));
+			grad.setColorAt(1.0, anim::with_alpha(baseBg, fadeRatio));
+			p.fillRect(bottomFade->rect(), grad);
+		}, bottomFade->lifetime());
 	}
 
 	session().data().chatsListChanges(
@@ -3442,16 +3484,30 @@ void Widget::setupMainMenuToggle() {
 		updateControlsGeometry();
 	}, lifetime());
 
-	Window::OtherAccountsUnreadState(
-		&controller()->session().account()
-	) | rpl::on_next([=](const Window::OthersUnreadState &state) {
-		const auto icon = !state.count
+	rpl::combine(
+		Window::OtherAccountsUnreadState(&controller()->session().account()),
+		rpl::single(rpl::empty) | rpl::then(
+			Caelestia::Config::Instance().changes(
+			) | rpl::filter([](const QString &key) {
+				return key == u"hide_unread_logo"_q
+					|| key == u"hide_unread_all"_q;
+			}) | rpl::to_empty
+		)
+	) | rpl::on_next([=](const Window::OthersUnreadState &state, rpl::empty_value) {
+		const auto icon = (Caelestia::HideUnreadLogo() || !state.count)
 			? nullptr
 			: !state.allMuted
 			? &st::dialogsMenuToggleUnread
 			: &st::dialogsMenuToggleUnreadMuted;
 		_mainMenu.toggle->setIconOverride(icon, icon);
 	}, _mainMenu.toggle->lifetime());
+
+	Caelestia::Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key.startsWith(u"hide_unread_"_q)) {
+			_inner->update();
+		}
+	}, lifetime());
 }
 
 void Widget::setupStories() {

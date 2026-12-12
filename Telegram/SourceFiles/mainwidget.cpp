@@ -2598,6 +2598,11 @@ void MainWidget::orderWidgets() {
 	if (_dialogs) {
 		_dialogs->raiseWithTooltip();
 	}
+	if (const auto shadowOverlay = findChild<QWidget*>(
+			u"caelestia_cards_shadow_overlay"_q,
+			Qt::FindDirectChildrenOnly)) {
+		shadowOverlay->raise();
+	}
 	if (_caelestiaTabs) {
 		_caelestiaTabs->raise();
 	}

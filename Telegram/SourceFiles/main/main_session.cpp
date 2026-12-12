@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_updates.h"
 #include "api/api_user_privacy.h"
 #include "apiwrap.h"
+#include "base/call_delayed.h"
 #include "base/unixtime.h"
 #include "calls/calls_instance.h"
 #include "chat_helpers/stickers_dice_pack.h"
@@ -248,25 +249,31 @@ Session::Session(
 		// can be processed between heavy file reads.
 		local().readInstalledStickers();
 	}, [=] {
-		local().readInstalledMasks();
-	}, [=] {
 		local().readInstalledCustomEmoji();
 	}, [=] {
-		local().readFeaturedStickers();
-	}, [=] {
-		local().readFeaturedCustomEmoji();
-	}, [=] {
 		local().readRecentStickers();
-		local().readRecentMasks();
 		local().readFavedStickers();
-		local().readSavedGifs();
 	}, [=] {
 		data().stickers().notifyUpdated(Data::StickersType::Stickers);
-		data().stickers().notifyUpdated(Data::StickersType::Masks);
 		data().stickers().notifyUpdated(Data::StickersType::Emoji);
-		data().stickers().notifySavedGifsUpdated();
 		DEBUG_LOG(("Init: Account stored data load finished."));
 	} }).dispatch();
+
+	base::call_delayed(1500, this, [=] {
+		crl::on_main_queue(this, { [=] {
+			local().readInstalledMasks();
+		}, [=] {
+			local().readFeaturedStickers();
+		}, [=] {
+			local().readFeaturedCustomEmoji();
+		}, [=] {
+			local().readRecentMasks();
+			local().readSavedGifs();
+		}, [=] {
+			data().stickers().notifyUpdated(Data::StickersType::Masks);
+			data().stickers().notifySavedGifsUpdated();
+		} }).dispatch();
+	});
 
 #ifndef TDESKTOP_DISABLE_SPELLCHECK
 	Spellchecker::Start(this);

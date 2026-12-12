@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "data/data_download_manager.h"
 #include "base/battery_saving.h"
+#include "base/call_delayed.h"
 #include "base/event_filter.h"
 #include "base/invoke_queued.h"
 #include "base/concurrent_timer.h"
@@ -735,9 +736,11 @@ void Application::run() {
 	Caelestia::Streamer::Start();
 	Caelestia::StartBackgroundTools();
 	Caelestia::StartInnovations();
-	Media::Encode::ClearStaleTempFiles();
-	Storage::ClearStaleArchiveFiles();
-	Webview::ClearStaleTemporaryStorage();
+	base::call_delayed(3000, this, [] {
+		Media::Encode::ClearStaleTempFiles();
+		Storage::ClearStaleArchiveFiles();
+		Webview::ClearStaleTemporaryStorage();
+	});
 
 	if (MediaControlsManager::Supported()) {
 		_mediaControlsManager = std::make_unique<MediaControlsManager>();
@@ -768,8 +771,10 @@ void Application::run() {
 
 	DEBUG_LOG(("Application Info: starting app..."));
 
-	// Create mime database, so it won't be slow later.
-	QMimeDatabase().mimeTypeForName(u"text/plain"_q);
+	// Warm up mime database shortly after startup, without blocking first frame.
+	base::call_delayed(1500, this, [] {
+		QMimeDatabase().mimeTypeForName(u"text/plain"_q);
+	});
 
 	// Check now to avoid re-entrance later.
 	[[maybe_unused]] const auto &webviewAvailability

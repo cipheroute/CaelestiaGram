@@ -98,6 +98,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "wallet/wallet_transfer_messages.h"
 #include "window/notifications_manager.h"
 
+#include <atomic>
+#include <mutex>
+
 namespace Data {
 namespace {
 
@@ -2323,6 +2326,13 @@ bool Session::caelestiaIsDeleted(FullMsgId id) const {
 	return _caelestiaDeleted.contains(id);
 }
 
+[[nodiscard]] std::mutex &CaelestiaDiskMutex() {
+	static std::mutex mutex;
+	return mutex;
+}
+
+std::atomic<uint64_t> gCaelestiaGhostReadSeq{ 0 };
+
 [[nodiscard]] QString CaelestiaDeletedPath(
 		not_null<Main::Session*> session,
 		PeerId peerId) {
@@ -2357,18 +2367,21 @@ const std::map<MsgId, QByteArray> &Session::caelestiaDeletedFor(PeerId peerId) {
 		return i->second;
 	}
 	auto &result = _caelestiaStored[peerId];
-	auto file = QFile(CaelestiaDeletedPath(_session, peerId));
-	if (file.open(QIODevice::ReadOnly)) {
-		auto stream = QDataStream(&file);
-		stream.setVersion(QDataStream::Qt_5_1);
-		while (!stream.atEnd()) {
-			auto id = qint64();
-			auto bytes = QByteArray();
-			stream >> id >> bytes;
-			if (stream.status() != QDataStream::Ok) {
-				break;
+	{
+		std::scoped_lock lock(CaelestiaDiskMutex());
+		auto file = QFile(CaelestiaDeletedPath(_session, peerId));
+		if (file.open(QIODevice::ReadOnly)) {
+			auto stream = QDataStream(&file);
+			stream.setVersion(QDataStream::Qt_5_1);
+			while (!stream.atEnd()) {
+				auto id = qint64();
+				auto bytes = QByteArray();
+				stream >> id >> bytes;
+				if (stream.status() != QDataStream::Ok) {
+					break;
+				}
+				result[MsgId(id)] = bytes;
 			}
-			result[MsgId(id)] = bytes;
 		}
 	}
 	return result;
@@ -2387,13 +2400,18 @@ void Session::caelestiaMarkDeleted(FullMsgId id) {
 	}
 	stored[id.msg] = i->second;
 	const auto path = CaelestiaDeletedPath(_session, id.peer);
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	auto file = QFile(path);
-	if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-		auto stream = QDataStream(&file);
-		stream.setVersion(QDataStream::Qt_5_1);
-		stream << qint64(id.msg.bare) << i->second;
-	}
+	const auto rawId = qint64(id.msg.bare);
+	const auto rawBytes = i->second;
+	crl::async([path, rawId, rawBytes] {
+		std::scoped_lock lock(CaelestiaDiskMutex());
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		auto file = QFile(path);
+		if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+			auto stream = QDataStream(&file);
+			stream.setVersion(QDataStream::Qt_5_1);
+			stream << rawId << rawBytes;
+		}
+	});
 }
 
 void Session::caelestiaClearDeleted() {
@@ -2405,9 +2423,13 @@ void Session::caelestiaClearDeleted() {
 	}
 	_caelestiaDeleted.clear();
 	_caelestiaStored.clear();
-	QDir(cWorkingDir()
+	const auto dirPath = cWorkingDir()
 		+ u"tdata/caelestia_deleted/"_q
-		+ QString::number(_session->userId().bare)).removeRecursively();
+		+ QString::number(_session->userId().bare);
+	crl::async([dirPath] {
+		std::scoped_lock lock(CaelestiaDiskMutex());
+		QDir(dirPath).removeRecursively();
+	});
 	if (!destroy.empty()) {
 		notifyItemsAboutToBeDestroyed(destroy);
 		for (const auto &item : destroy) {
@@ -2431,19 +2453,22 @@ std::vector<std::pair<TimeId, QString>> Session::caelestiaEditsFor(FullMsgId id)
 	auto i = _caelestiaEdits.find(id.peer);
 	if (i == end(_caelestiaEdits)) {
 		auto &loaded = _caelestiaEdits[id.peer];
-		auto file = QFile(CaelestiaEditsPath(_session, id.peer));
-		if (file.open(QIODevice::ReadOnly)) {
-			auto stream = QDataStream(&file);
-			stream.setVersion(QDataStream::Qt_5_1);
-			while (!stream.atEnd()) {
-				auto msg = qint64();
-				auto date = qint32();
-				auto text = QString();
-				stream >> msg >> date >> text;
-				if (stream.status() != QDataStream::Ok) {
-					break;
+		{
+			std::scoped_lock lock(CaelestiaDiskMutex());
+			auto file = QFile(CaelestiaEditsPath(_session, id.peer));
+			if (file.open(QIODevice::ReadOnly)) {
+				auto stream = QDataStream(&file);
+				stream.setVersion(QDataStream::Qt_5_1);
+				while (!stream.atEnd()) {
+					auto msg = qint64();
+					auto date = qint32();
+					auto text = QString();
+					stream >> msg >> date >> text;
+					if (stream.status() != QDataStream::Ok) {
+						break;
+					}
+					loaded[MsgId(msg)].emplace_back(TimeId(date), text);
 				}
-				loaded[MsgId(msg)].emplace_back(TimeId(date), text);
 			}
 		}
 		i = _caelestiaEdits.find(id.peer);
@@ -2464,6 +2489,7 @@ std::vector<std::pair<TimeId, QString>> Session::caelestiaEditsFor(FullMsgId id)
 MsgId Session::caelestiaGhostReadTill(PeerId peerId) {
 	if (!_caelestiaGhostRead) {
 		auto &loaded = _caelestiaGhostRead.emplace();
+		std::scoped_lock lock(CaelestiaDiskMutex());
 		auto file = QFile(CaelestiaGhostReadPath(_session));
 		if (file.open(QIODevice::ReadOnly)) {
 			auto stream = QDataStream(&file);
@@ -2489,15 +2515,27 @@ void Session::caelestiaRememberGhostRead(PeerId peerId, MsgId tillId) {
 	}
 	(*_caelestiaGhostRead)[peerId] = tillId;
 	const auto path = CaelestiaGhostReadPath(_session);
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	auto file = QFile(path);
-	if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-		auto stream = QDataStream(&file);
-		stream.setVersion(QDataStream::Qt_5_1);
-		for (const auto &[peer, till] : *_caelestiaGhostRead) {
-			stream << quint64(peer.value) << qint64(till.bare);
-		}
+	const auto seq = ++gCaelestiaGhostReadSeq;
+	auto entries = std::vector<std::pair<quint64, qint64>>();
+	entries.reserve(_caelestiaGhostRead->size());
+	for (const auto &[peer, till] : *_caelestiaGhostRead) {
+		entries.emplace_back(quint64(peer.value), qint64(till.bare));
 	}
+	crl::async([seq, path, entries = std::move(entries)] {
+		std::scoped_lock lock(CaelestiaDiskMutex());
+		if (seq != gCaelestiaGhostReadSeq.load()) {
+			return;
+		}
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		auto file = QFile(path);
+		if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+			auto stream = QDataStream(&file);
+			stream.setVersion(QDataStream::Qt_5_1);
+			for (const auto &[peer, till] : entries) {
+				stream << peer << till;
+			}
+		}
+	});
 }
 
 void Session::caelestiaRememberEdit(
@@ -2513,13 +2551,18 @@ void Session::caelestiaRememberEdit(
 	}
 	_caelestiaEdits[id.peer][id.msg].emplace_back(date, text);
 	const auto path = CaelestiaEditsPath(_session, id.peer);
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	auto file = QFile(path);
-	if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
-		auto stream = QDataStream(&file);
-		stream.setVersion(QDataStream::Qt_5_1);
-		stream << qint64(id.msg.bare) << qint32(date) << text;
-	}
+	const auto rawId = qint64(id.msg.bare);
+	const auto rawDate = qint32(date);
+	crl::async([path, rawId, rawDate, text] {
+		std::scoped_lock lock(CaelestiaDiskMutex());
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		auto file = QFile(path);
+		if (file.open(QIODevice::WriteOnly | QIODevice::Append)) {
+			auto stream = QDataStream(&file);
+			stream.setVersion(QDataStream::Qt_5_1);
+			stream << rawId << rawDate << text;
+		}
+	});
 }
 
 void Session::caelestiaKeepLocally(const MessageIdsList &ids) {

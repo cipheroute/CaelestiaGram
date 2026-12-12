@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "main/main_domain.h"
 
+#include "caelestia/caelestia_config.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/crash_reports.h"
@@ -56,6 +57,13 @@ Domain::Domain(const QString &dataName)
 	}) | rpl::flatten_latest(
 	) | rpl::on_next([](const Data::PeerUpdate &update) {
 		CrashReports::SetAnnotation("Username", update.peer->username());
+	}, _lifetime);
+
+	Caelestia::Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key == u"hide_unread_tray"_q || key == u"hide_unread_all"_q) {
+			scheduleUpdateUnreadBadge();
+		}
 	}, _lifetime);
 }
 
@@ -302,12 +310,14 @@ void Domain::notifyUnreadBadgeChanged() {
 void Domain::updateUnreadBadge() {
 	_unreadBadge = 0;
 	_unreadBadgeMuted = true;
-	for (const auto &[index, account] : _accounts) {
-		if (const auto session = account->maybeSession()) {
-			const auto data = &session->data();
-			_unreadBadge += data->unreadBadge();
-			if (!data->unreadBadgeMuted()) {
-				_unreadBadgeMuted = false;
+	if (!Caelestia::HideUnreadTray()) {
+		for (const auto &[index, account] : _accounts) {
+			if (const auto session = account->maybeSession()) {
+				const auto data = &session->data();
+				_unreadBadge += data->unreadBadge();
+				if (!data->unreadBadgeMuted()) {
+					_unreadBadgeMuted = false;
+				}
 			}
 		}
 	}

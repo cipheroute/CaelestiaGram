@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/call_delayed.h"
 #include "base/unixtime.h"
 #include "boxes/add_contact_box.h"
+#include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_theme.h"
 #include "calls/calls_instance.h"
 #include "chat_helpers/emoji_interactions.h"
@@ -1954,6 +1955,12 @@ void TopBarWidget::refreshUnreadBadge() {
 	) | rpl::on_next([=] {
 		updateUnreadBadge();
 	}, _unreadBadge->lifetime());
+	Caelestia::Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key == u"hide_unread_topbar"_q || key == u"hide_unread_all"_q) {
+			updateUnreadBadge();
+		}
+	}, _unreadBadge->lifetime());
 	updateUnreadBadge();
 }
 
@@ -1962,7 +1969,9 @@ void TopBarWidget::updateUnreadBadge() {
 
 	const auto key = _activeChat.key;
 	const auto muted = session().data().unreadBadgeMutedIgnoreOne(key);
-	const auto counter = session().data().unreadBadgeIgnoreOne(key);
+	const auto counter = Caelestia::HideUnreadTopBar()
+		? 0
+		: session().data().unreadBadgeIgnoreOne(key);
 	const auto text = counter
 		? FormatUnreadCounterShort(counter)
 		: QString();

@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/add_contact_box.h"
 #include "boxes/premium_limits_box.h"
 #include "boxes/username_box.h"
+#include "caelestia/caelestia_config.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
@@ -137,11 +138,18 @@ ComposedBadge::ComposedBadge(
 		kPlayStatusLimit,
 		Info::Profile::BadgeType::Premium) {
 	if (hasUnread) {
-		_unread = Badge::CreateUnread(this, rpl::single(
-			rpl::empty
-		) | rpl::then(
-			session->data().unreadBadgeChanges()
+		_unread = Badge::CreateUnread(this, rpl::merge(
+			rpl::single(rpl::empty),
+			session->data().unreadBadgeChanges(),
+			Caelestia::Config::Instance().changes(
+			) | rpl::filter([](const QString &key) {
+				return key == u"hide_unread_accounts"_q
+					|| key == u"hide_unread_all"_q;
+			}) | rpl::to_empty
 		) | rpl::map([=] {
+			if (Caelestia::HideUnreadAccounts()) {
+				return Badge::UnreadBadge{ 0, true };
+			}
 			const auto &owner = session->data();
 			return Badge::UnreadBadge{
 				owner.unreadWithMentionsBadge(),

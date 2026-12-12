@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/jump_down_button.h"
 
 #include "base/flat_map.h"
+#include "caelestia/caelestia_config.h"
 #include "ui/effects/animation_value.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/ripple_animation.h"
@@ -186,7 +187,7 @@ void JumpDownButton::paintEvent(QPaintEvent *e) {
 			? _st.iconAboveOver
 			: _st.iconAbove).paint(p, _st.iconPosition, width());
 	}
-	if (_unreadCount > 0) {
+	if (_unreadCount > 0 && !Caelestia::HideUnreadJumpDown()) {
 		auto unreadString = QString::number(_unreadCount);
 
 		Ui::UnreadBadgeStyle st;

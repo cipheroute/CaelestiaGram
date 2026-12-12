@@ -87,6 +87,41 @@ const auto kPsaBadgePrefix = "cloud_lng_badge_psa_";
 		&& !user->isVerifyCodes();
 }
 
+[[nodiscard]] BadgesState ApplyUnreadHiding(
+		not_null<Entry*> entry,
+		BadgesState state) {
+	if (state.empty()) {
+		return state;
+	}
+	if (entry->asFolder()) {
+		return Caelestia::HideUnreadArchive() ? BadgesState() : state;
+	}
+	const auto peer = [&]() -> PeerData* {
+		if (const auto history = entry->asHistory()) {
+			return history->peer.get();
+		} else if (const auto thread = entry->asThread()) {
+			return thread->owningHistory()->peer.get();
+		} else if (const auto sublist = entry->asSublist()) {
+			return sublist->owningHistory()->peer.get();
+		}
+		return nullptr;
+	}();
+	if (!peer) {
+		return state;
+	}
+	if (const auto user = peer->asUser()) {
+		if (user->isBot() && Caelestia::HideUnreadBots()) {
+			return BadgesState();
+		}
+		return state;
+	} else if (peer->isChat() || peer->isMegagroup()) {
+		return Caelestia::HideUnreadGroups() ? BadgesState() : state;
+	} else if (peer->isChannel()) {
+		return Caelestia::HideUnreadChannels() ? BadgesState() : state;
+	}
+	return state;
+}
+
 [[nodiscard]] bool ShowSendActionInDialogs(Data::Thread *thread) {
 	const auto history = thread ? thread->owningHistory().get() : nullptr;
 	if (!history || thread->asSublist()) {
@@ -2027,7 +2062,9 @@ void RowPainter::Paint(
 		PaintStreamerRow(p, row, peer, row->height(), context);
 		return;
 	}
-	const auto badgesState = entry->chatListBadgesState();
+	const auto badgesState = ApplyUnreadHiding(
+		entry,
+		entry->chatListBadgesState());
 	entry->chatListPreloadData(); // Allow chat list message resolve.
 	const auto canonicalItem = entry->chatListMessage();
 	const auto item = history
@@ -2260,7 +2297,7 @@ void RowPainter::Paint(
 	previewOptions.searchLowerText = context.searchLowerText;
 
 	const auto badgesState = context.displayUnreadInfo
-		? entry->chatListBadgesState()
+		? ApplyUnreadHiding(entry, entry->chatListBadgesState())
 		: BadgesState();
 	const auto displayPinnedIcon = false;
 

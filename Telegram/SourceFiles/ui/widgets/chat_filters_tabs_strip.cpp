@@ -258,18 +258,28 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 			session,
 			trackActiveFilterAndUnreadAndReorder);
 		auto includeMuted = Data::IncludeMutedCounterFoldersValue();
+		auto folderHideChanges = rpl::single(rpl::empty) | rpl::then(
+			Caelestia::Config::Instance().changes(
+			) | rpl::filter([](const QString &key) {
+				return key == u"hide_unread_folders"_q
+					|| key == u"hide_unread_all"_q;
+			}) | rpl::to_empty
+		);
 		for (auto i = 0; i < list.size(); i++) {
 			rpl::combine(
 				Data::UnreadStateValue(session, list[i].id()),
-				rpl::duplicate(includeMuted)
+				rpl::duplicate(includeMuted),
+				rpl::duplicate(folderHideChanges)
 			) | rpl::on_next([=](
 					const Dialogs::UnreadState &state,
-					bool includeMuted) {
+					bool includeMuted,
+					rpl::empty_value) {
 				const auto chats = state.chats;
 				const auto chatsMuted = state.chatsMuted;
 				const auto muted = (chatsMuted + state.marksMuted);
-				const auto count = (chats + state.marks)
-					- (includeMuted ? 0 : muted);
+				const auto count = Caelestia::HideUnreadFolders()
+					? 0
+					: ((chats + state.marks) - (includeMuted ? 0 : muted));
 				const auto isMuted = includeMuted && (count == muted);
 				slider->setUnreadCount(i, count, isMuted);
 				slider->fitWidthToSections();

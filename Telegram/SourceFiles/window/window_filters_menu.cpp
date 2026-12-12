@@ -939,7 +939,7 @@ void FiltersMenu::setupMainMenuIcon() {
 		drawStar(state->star3, QPointF(866.76, 683.95), 3.2, 4.19);
 		p.restore();
 
-		if (state->unread.count > 0) {
+		if (state->unread.count > 0 && !Caelestia::HideUnreadLogo()) {
 			const auto dotSize = float64(style::ConvertScale(7));
 			const auto dotX = cx + logoDim * 0.42;
 			const auto dotY = cy - logoDim * 0.42;
@@ -965,6 +965,13 @@ void FiltersMenu::setupMainMenuIcon() {
 	) | rpl::on_next([=] {
 		state->staticBodyCache = QPixmap();
 		_menu.update();
+	}, _outer.lifetime());
+
+	Caelestia::Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key == u"hide_unread_logo"_q || key == u"hide_unread_all"_q) {
+			_menu.update();
+		}
 	}, _outer.lifetime());
 }
 
@@ -1441,15 +1448,24 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 		}
 		rpl::combine(
 			Data::UnreadStateValue(&_session->session(), id),
-			Data::IncludeMutedCounterFoldersValue()
+			Data::IncludeMutedCounterFoldersValue(),
+			rpl::single(rpl::empty) | rpl::then(
+				Caelestia::Config::Instance().changes(
+				) | rpl::filter([](const QString &key) {
+					return key == u"hide_unread_folders"_q
+						|| key == u"hide_unread_all"_q;
+				}) | rpl::to_empty
+			)
 		) | rpl::on_next([=](
 				const Dialogs::UnreadState &state,
-				bool includeMuted) {
+				bool includeMuted,
+				rpl::empty_value) {
 			const auto chats = state.chats;
 			const auto chatsMuted = state.chatsMuted;
 			const auto muted = (chatsMuted + state.marksMuted);
-			const auto count = (chats + state.marks)
-				- (includeMuted ? 0 : muted);
+			const auto count = Caelestia::HideUnreadFolders()
+				? 0
+				: ((chats + state.marks) - (includeMuted ? 0 : muted));
 			const auto string = !count
 				? QString()
 				: (count > 999)

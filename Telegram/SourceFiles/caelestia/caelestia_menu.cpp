@@ -19,10 +19,13 @@
 #include "history/history_item.h"
 #include "history/history_item_components.h"
 #include "history/view/controls/history_view_draft_options.h"
+#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "settings/settings_common.h"
 #include "ui/abstract_button.h"
+#include "ui/effects/animations.h"
+#include "ui/effects/animation_value.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
 #include "ui/rp_widget.h"
@@ -64,6 +67,16 @@ namespace Caelestia {
 namespace {
 
 constexpr auto kMaxQuickActions = 5;
+
+[[nodiscard]] bool IsTelegramRussian() {
+	const auto &lang = Lang::GetInstance();
+	return lang.id().startsWith(u"ru"_q)
+		|| lang.baseId().startsWith(u"ru"_q);
+}
+
+[[nodiscard]] QString TgLoc(const QString &ru, const QString &en) {
+	return IsTelegramRussian() ? ru : en;
+}
 
 class DetailAction final : public Ui::Menu::ItemBase {
 public:
@@ -302,6 +315,11 @@ private:
 	DividerPosition _divider = DividerPosition::Bottom;
 	int _hovered = -1;
 	int _pressed = -1;
+	Ui::Animations::Simple _glideXAnim;
+	Ui::Animations::Simple _glideAlphaAnim;
+	float64 _glideX = 0.;
+	float64 _glideTargetX = 0.;
+	bool _glideShown = false;
 
 };
 
@@ -330,13 +348,13 @@ QuickRow::QuickRow(
 			updateHovered();
 			if (_hovered >= 0) {
 				_pressed = _hovered;
-				_buttons[_pressed]->update();
+				update();
 				return base::EventFilterResult::Cancel;
 			}
 		} else if (type == QEvent::MouseButtonRelease && _pressed >= 0) {
 			updateHovered();
 			const auto pressed = std::exchange(_pressed, -1);
-			_buttons[pressed]->update();
+			update();
 			if (pressed == _hovered) {
 				const auto action = _actions[pressed];
 				const auto weak = base::make_weak(this);
@@ -371,10 +389,47 @@ void QuickRow::updateHovered() {
 		_menu->clearSelection();
 	}
 	if (_hovered != hovered) {
-		_hovered = hovered;
-		for (const auto button : _buttons) {
-			button->update();
+		if (hovered >= 0 && hovered < int(_buttons.size())) {
+			const auto targetX = float64(_buttons[hovered]->x());
+			if (!_glideShown) {
+				_glideX = _glideTargetX = targetX;
+				_glideXAnim.stop();
+				_glideShown = true;
+				_glideAlphaAnim.start(
+					[=] { update(); },
+					_glideAlphaAnim.value(0.),
+					1.,
+					280,
+					anim::sineInOut);
+			} else {
+				const auto fromX = _glideXAnim.value(_glideTargetX);
+				_glideTargetX = targetX;
+				_glideXAnim.start(
+					[=] { update(); },
+					fromX,
+					targetX,
+					260,
+					anim::transition(anim::emphasizedDecelerate));
+				if (_glideAlphaAnim.value(1.) < 1.) {
+					_glideAlphaAnim.start(
+						[=] { update(); },
+						_glideAlphaAnim.value(1.),
+						1.,
+						220,
+						anim::sineInOut);
+				}
+			}
+		} else if (_glideShown) {
+			_glideShown = false;
+			_glideAlphaAnim.start(
+				[=] { update(); },
+				_glideAlphaAnim.value(1.),
+				0.,
+				260,
+				anim::sineInOut);
 		}
+		_hovered = hovered;
+		update();
 	}
 }
 
@@ -384,26 +439,17 @@ void QuickRow::addButton(
 		const QString &label) {
 	action->setParent(this);
 	const auto button = Ui::CreateChild<Ui::AbstractButton>(this);
-	const auto index = int(_buttons.size());
 	button->setAccessibleName(label);
 	button->setPointerCursor(true);
 	button->setAttribute(Qt::WA_TransparentForMouseEvents);
 	button->paintRequest() | rpl::on_next([=] {
 		auto p = QPainter(button);
-		if (_hovered == index || _pressed == index) {
-			auto hq = PainterHighQualityEnabler(p);
-			p.setPen(Qt::NoPen);
-			p.setBrush(_st.itemBgOver);
-			const auto radius = st::roundRadiusLarge;
-			p.drawRoundedRect(button->rect(), radius, radius);
-		}
 		icon->paintInCenter(p, button->rect());
 	}, button->lifetime());
 	_buttons.push_back(button);
 	_actions.push_back(action);
 	setMinWidth(int(_buttons.size()) * st::caelestiaQuickButtonWidth
-		+ st::caelestiaQuickPadding.left()
-		+ st::caelestiaQuickPadding.right());
+		+ style::ConvertScale(28));
 	layout();
 }
 
@@ -411,20 +457,19 @@ void QuickRow::layout() {
 	if (_buttons.empty()) {
 		return;
 	}
-	const auto &padding = st::caelestiaQuickPadding;
-	const auto available = width() - padding.left() - padding.right();
+	const auto hPad = style::ConvertScale(14);
+	const auto vPad = style::ConvertScale(5);
+	const auto available = std::max(0, width() - 2 * hPad);
 	const auto count = int(_buttons.size());
 	const auto each = available / count;
 	const auto topOffset = (_divider == DividerPosition::Top)
 		? dividerHeight()
 		: 0;
-	const auto height = st::caelestiaQuickHeight
-		- padding.top()
-		- padding.bottom();
+	const auto height = std::max(1, st::caelestiaQuickHeight - 2 * vPad);
 	for (auto i = 0; i != count; ++i) {
 		_buttons[i]->setGeometry(
-			padding.left() + i * each,
-			topOffset + padding.top(),
+			hPad + i * each,
+			topOffset + vPad,
 			each,
 			height);
 	}
@@ -447,7 +492,7 @@ not_null<QAction*> QuickRow::action() const {
 }
 
 int QuickRow::dividerHeight() const {
-	return (_divider != DividerPosition::None) ? style::ConvertScale(9) : 0;
+	return (_divider != DividerPosition::None) ? style::ConvertScale(11) : 0;
 }
 
 int QuickRow::contentHeight() const {
@@ -455,21 +500,77 @@ int QuickRow::contentHeight() const {
 }
 
 void QuickRow::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
+	const auto topOffset = (_divider == DividerPosition::Top)
+		? dividerHeight()
+		: 0;
+	const auto dockInsetX = style::ConvertScale(10);
+	const auto dockInsetY = style::ConvertScale(2);
+	const auto dockRect = QRectF(
+		dockInsetX,
+		topOffset + dockInsetY,
+		std::max(0, width() - 2 * dockInsetX),
+		std::max(0, st::caelestiaQuickHeight - 2 * dockInsetY));
+	if (dockRect.width() > 2. && dockRect.height() > 2.) {
+		auto dockBg = _st.itemFg->c;
+		dockBg.setAlphaF(0.045);
+		p.setPen(Qt::NoPen);
+		p.setBrush(dockBg);
+		const auto dockR = std::min(
+			float64(style::ConvertScale(14)),
+			std::min(dockRect.width(), dockRect.height()) / 2.);
+		p.drawRoundedRect(dockRect, dockR, dockR);
+	}
+	const auto glideAlpha = _glideAlphaAnim.value(_glideShown ? 1. : 0.);
+	if (glideAlpha > 0.005 && !_buttons.empty()) {
+		const auto curX = _glideXAnim.value(_glideTargetX);
+		const auto btnW = float64(_buttons.front()->width());
+		const auto btnY = float64(_buttons.front()->y());
+		const auto btnH = float64(_buttons.front()->height());
+		const auto gap = float64(style::ConvertScale(2));
+		const auto pillRect = QRectF(
+			curX + gap,
+			btnY,
+			std::max(0., btnW - 2. * gap),
+			btnH);
+		if (pillRect.width() > 2. && pillRect.height() > 2.) {
+			const auto maxR = std::min(pillRect.width(), pillRect.height()) / 2.;
+			const auto radius = std::min(
+				float64(style::ConvertScale(11)),
+				maxR);
+			auto fill = anim::color(
+				_st.itemBgOver->c,
+				_st.itemFg->c,
+				(_pressed >= 0) ? 0.18 : 0.12);
+			const auto primary = Caelestia::ThemeManager::Instance().primaryColor();
+			if (primary.isValid()) {
+				fill = anim::color(fill, primary, (_pressed >= 0) ? 0.26 : 0.18);
+			}
+			fill.setAlphaF(std::clamp(fill.alphaF() * glideAlpha, 0., 1.));
+			p.setBrush(fill);
+			if (primary.isValid()) {
+				auto rim = primary;
+				rim.setAlphaF(0.24 * glideAlpha * glideAlpha);
+				p.setPen(QPen(rim, std::max(1., float64(st::lineWidth))));
+			} else {
+				p.setPen(Qt::NoPen);
+			}
+			p.drawRoundedRect(pillRect, radius, radius);
+		}
+	}
 	if (_divider == DividerPosition::None) {
 		return;
 	}
-	auto p = QPainter(this);
 	const auto inset = style::ConvertScale(14);
 	const auto lineW = width() - 2 * inset;
 	if (lineW > 0) {
 		const auto y = (_divider == DividerPosition::Top)
-			? style::ConvertScale(4)
-			: (st::caelestiaQuickHeight + style::ConvertScale(4));
-		auto color = Caelestia::ThemeManager::Instance().outlineVariantColor();
-		if (!color.isValid()) {
-			color = st::expandedMenuSeparator.fg->c;
-		}
-		p.fillRect(inset, y, lineW, 1, color);
+			? style::ConvertScale(5)
+			: (st::caelestiaQuickHeight + style::ConvertScale(5));
+		auto color = _st.itemFg->c;
+		color.setAlphaF(0.08);
+		p.fillRect(inset, y, lineW, st::lineWidth, color);
 	}
 }
 
@@ -499,28 +600,28 @@ void FillDetails(
 	};
 	add(
 		&st::menuIconInfo,
-		u"ID сообщения"_q,
+		TgLoc(u"ID сообщения"_q, u"Message ID"_q),
 		QString::number(item->id.bare));
 	add(
 		&st::menuIconChats,
-		u"ID чата"_q,
+		TgLoc(u"ID чата"_q, u"Chat ID"_q),
 		QString::number(
 			item->history()->peer->id.value & PeerId::kChatTypeMask));
 	if (const auto from = item->from()) {
 		add(
 			&st::menuIconProfile,
-			u"ID отправителя"_q,
+			TgLoc(u"ID отправителя"_q, u"Sender ID"_q),
 			QString::number(from->id.value & PeerId::kChatTypeMask));
 	}
 	add(
 		&st::menuIconSchedule,
-		u"Дата"_q,
+		TgLoc(u"Дата"_q, u"Date"_q),
 		FormatFullDate(item->date()));
 	if (const auto edited = item->Get<HistoryMessageEdited>()) {
 		if (edited->date) {
 			add(
 				&st::menuIconEdit,
-				u"Изменено"_q,
+				TgLoc(u"Изменено"_q, u"Edited"_q),
 				FormatFullDate(edited->date));
 		}
 	}
@@ -528,7 +629,7 @@ void FillDetails(
 		if (forwarded->originalDate) {
 			add(
 				&st::menuIconForward,
-				u"Переслано"_q,
+				TgLoc(u"Переслано"_q, u"Forwarded"_q),
 				FormatFullDate(forwarded->originalDate));
 		}
 	}
@@ -537,12 +638,12 @@ void FillDetails(
 			if (!document->filename().isEmpty()) {
 				add(
 					&st::menuIconFile,
-					u"Файл"_q,
+					TgLoc(u"Файл"_q, u"File"_q),
 					document->filename());
 			}
 			add(
 				&st::menuIconDownload,
-				u"Размер"_q,
+				TgLoc(u"Размер"_q, u"Size"_q),
 				Ui::FormatSizeText(document->size));
 		}
 	}
@@ -745,7 +846,7 @@ struct DeletedSummary {
 		const QByteArray &bytes) {
 	auto summary = DeletedSummary{ .id = id };
 	if (bytes.isEmpty() || (bytes.size() % sizeof(mtpPrime)) != 0) {
-		summary.preview = u"[Сообщение]"_q;
+		summary.preview = TgLoc(u"[Сообщение]"_q, u"[Message]"_q);
 		return summary;
 	}
 	auto buffer = mtpBuffer(bytes.size() / sizeof(mtpPrime));
@@ -753,23 +854,23 @@ struct DeletedSummary {
 	auto from = buffer.constData();
 	auto message = MTPMessage();
 	if (!message.read(from, from + buffer.size())) {
-		summary.preview = u"[Сообщение]"_q;
+		summary.preview = TgLoc(u"[Сообщение]"_q, u"[Message]"_q);
 		return summary;
 	}
 	message.match([&](const MTPDmessage &data) {
 		summary.date = data.vdate().v;
 		summary.preview = qs(data.vmessage());
 		if (summary.preview.isEmpty() && data.vmedia()) {
-			summary.preview = u"[Медиа]"_q;
+			summary.preview = TgLoc(u"[Медиа]"_q, u"[Media]"_q);
 		}
 	}, [&](const MTPDmessageService &data) {
 		summary.date = data.vdate().v;
-		summary.preview = u"[Системное сообщение]"_q;
+		summary.preview = TgLoc(u"[Системное сообщение]"_q, u"[System message]"_q);
 	}, [&](const MTPDmessageEmpty &) {
-		summary.preview = u"[Пустое сообщение]"_q;
+		summary.preview = TgLoc(u"[Пустое сообщение]"_q, u"[Empty message]"_q);
 	});
 	if (summary.preview.isEmpty()) {
-		summary.preview = u"[Сообщение]"_q;
+		summary.preview = TgLoc(u"[Сообщение]"_q, u"[Message]"_q);
 	}
 	return summary;
 }
@@ -834,7 +935,7 @@ void AddMessageMenuActions(
 	if (Bool(u"menu_repeat"_q)
 		&& item->allowsForward()
 		&& Data::CanSendAnything(item->history())) {
-		menu->addAction(u"Повторить"_q, [=] {
+		menu->addAction(TgLoc(u"Повторить"_q, u"Repeat"_q), [=] {
 			if (const auto item = session->data().message(itemId)) {
 				session->api().forwardMessages(
 					Data::ResolvedForwardDraft{
@@ -847,7 +948,7 @@ void AddMessageMenuActions(
 	}
 
 	if (item->history()->peer->isForum() && item->allowsForward()) {
-		menu->addAction(u"Ответить в теме"_q, [=] {
+		menu->addAction(TgLoc(u"Ответить в теме"_q, u"Reply in topic"_q), [=] {
 			HistoryView::Controls::ShowReplyToChatBox(
 				controller->uiShow(),
 				FullReplyTo{ .messageId = itemId });
@@ -855,7 +956,7 @@ void AddMessageMenuActions(
 	}
 
 	if (!session->data().caelestiaEditsFor(itemId).empty()) {
-		menu->addAction(u"История изменений"_q, [=] {
+		menu->addAction(TgLoc(u"История изменений"_q, u"Edit history"_q), [=] {
 			ShowEditHistoryBox(controller, itemId);
 		}, &st::menuIconEdit);
 	}
@@ -864,14 +965,14 @@ void AddMessageMenuActions(
 		const auto existingDue = FindSnoozeDueAt(session->uniqueId(), itemId);
 		const auto snoozeLabel = [&] {
 			if (!existingDue) {
-				return u"Напомнить позже"_q;
+				return TgLoc(u"Напомнить позже"_q, u"Remind later"_q);
 			}
 			const auto dt = QDateTime::fromSecsSinceEpoch(*existingDue);
 			const auto today = QDateTime::currentDateTime().date();
 			const auto fmt = (dt.date() == today)
 				? dt.toString(u"HH:mm"_q)
 				: dt.toString(u"dd.MM HH:mm"_q);
-			return u"Напоминание (%1)"_q.arg(fmt);
+			return TgLoc(u"Напоминание (%1)"_q, u"Reminder (%1)"_q).arg(fmt);
 		}();
 		const auto snoozeAction = menu->addAction(
 			snoozeLabel,
@@ -882,21 +983,21 @@ void AddMessageMenuActions(
 			snoozeAction,
 			st::popupMenuWithIcons);
 		if (existingDue) {
-			sub->addAction(u"Снять напоминание"_q, [=] {
+			sub->addAction(TgLoc(u"Снять напоминание"_q, u"Cancel reminder"_q), [=] {
 				CancelSnooze(session->uniqueId(), itemId);
 			}, &st::menuIconDelete);
 			sub->addSeparator();
 		}
-		sub->addAction(u"Через 15 мин"_q, [=] {
+		sub->addAction(TgLoc(u"Через 15 мин"_q, u"In 15 min"_q), [=] {
 			ScheduleSnooze(session, itemId, 15 * 60);
 		});
-		sub->addAction(u"Через 1 час"_q, [=] {
+		sub->addAction(TgLoc(u"Через 1 час"_q, u"In 1 hour"_q), [=] {
 			ScheduleSnooze(session, itemId, 60 * 60);
 		});
-		sub->addAction(u"Через 3 часа"_q, [=] {
+		sub->addAction(TgLoc(u"Через 3 часа"_q, u"In 3 hours"_q), [=] {
 			ScheduleSnooze(session, itemId, 3 * 60 * 60);
 		});
-		sub->addAction(u"Завтра"_q, [=] {
+		sub->addAction(TgLoc(u"Завтра"_q, u"Tomorrow"_q), [=] {
 			ScheduleSnooze(session, itemId, 24 * 60 * 60);
 		});
 	}
@@ -905,7 +1006,7 @@ void AddMessageMenuActions(
 		if (const auto document = media->document()) {
 			if ((document->isVoiceMessage() || document->isVideoMessage())
 				&& !String(u"whisper_command"_q).trimmed().isEmpty()) {
-				menu->addAction(u"Расшифровать (Whisper)"_q, [=] {
+				menu->addAction(TgLoc(u"Расшифровать (Whisper)"_q, u"Transcribe (Whisper)"_q), [=] {
 					if (const auto current = session->data().message(itemId)) {
 						RunLocalWhisperTranscribe(controller, current);
 					}
@@ -913,7 +1014,7 @@ void AddMessageMenuActions(
 			}
 			if (document->isVideoMessage()) {
 				const auto weak = base::make_weak(controller.get());
-				menu->addAction(u"Сохранить кружок как MP4"_q, [=] {
+				menu->addAction(TgLoc(u"Сохранить кружок как MP4"_q, u"Save video note as MP4"_q), [=] {
 					const auto strong = weak.get();
 					if (!strong) {
 						return;
@@ -928,12 +1029,14 @@ void AddMessageMenuActions(
 					}
 					const auto path = currentDoc->filepath(true);
 					if (path.isEmpty() || !QFileInfo::exists(path)) {
-						strong->showToast(u"Сначала дождитесь загрузки кружка"_q);
+						strong->showToast(TgLoc(
+							u"Сначала дождитесь загрузки кружка"_q,
+							u"Wait for video note to download first"_q));
 						return;
 					}
 					FileDialog::GetWritePath(
 						Core::App().getFileDialogParent(),
-						u"Сохранить кружок как MP4"_q,
+						TgLoc(u"Сохранить кружок как MP4"_q, u"Save video note as MP4"_q),
 						u"MP4 Video (*.mp4);;"_q + FileDialog::AllFilesFilter(),
 						u"video_note.mp4"_q,
 						crl::guard(strong, [=](QString &&result) {
@@ -944,9 +1047,9 @@ void AddMessageMenuActions(
 								QFile::remove(result);
 							}
 							if (QFile::copy(path, result)) {
-								strong->showToast(u"Кружок сохранён"_q);
+								strong->showToast(TgLoc(u"Кружок сохранён"_q, u"Video note saved"_q));
 							} else {
-								strong->showToast(u"Не удалось сохранить файл"_q);
+								strong->showToast(TgLoc(u"Не удалось сохранить файл"_q, u"Failed to save file"_q));
 							}
 						}));
 				}, &st::menuIconDownload);
@@ -956,7 +1059,7 @@ void AddMessageMenuActions(
 
 	if (!item->history()->peer->isUser() || item->from()) {
 		const auto fromId = item->from() ? item->from()->id : PeerId(0);
-		menu->addAction(u"Все сообщения пользователя"_q, [=] {
+		menu->addAction(TgLoc(u"Все сообщения пользователя"_q, u"All messages from user"_q), [=] {
 			if (const auto current = session->data().message(itemId)) {
 				const auto from = fromId
 					? session->data().peerLoaded(fromId)
@@ -970,7 +1073,7 @@ void AddMessageMenuActions(
 	}
 
 	if (const auto text = item->originalText().text.trimmed(); !text.isEmpty()) {
-		menu->addAction(u"Найти в браузере"_q, [=] {
+		menu->addAction(TgLoc(u"Найти в браузере"_q, u"Search in browser"_q), [=] {
 			const auto encoded = QString::fromUtf8(
 				QUrl::toPercentEncoding(text));
 			const auto engine = Int(u"search_engine"_q, 0);
@@ -985,7 +1088,7 @@ void AddMessageMenuActions(
 
 	if (Bool(u"menu_details"_q)) {
 		const auto action = menu->addAction(
-			u"Подробности"_q,
+			TgLoc(u"Подробности"_q, u"Details"_q),
 			[] {},
 			&st::menuIconInfo);
 		action->setMenu(Ui::CreateChild<QMenu>(menu->menu().get()));
@@ -994,13 +1097,13 @@ void AddMessageMenuActions(
 			item);
 	}
 
-	menu->addAction(u"Закрепить в блокноте чата"_q, [=] {
+	menu->addAction(TgLoc(u"Закрепить в блокноте чата"_q, u"Pin to chat scratchpad"_q), [=] {
 		if (const auto current = session->data().message(itemId)) {
 			Caelestia::PinMessageToScratchpad(
 				current->history()->peer->id.value,
 				current->id,
 				current->originalText().text);
-			controller->showToast(u"Закреплено в блокноте"_q);
+			controller->showToast(TgLoc(u"Закреплено в блокноте"_q, u"Pinned to scratchpad"_q));
 		}
 	}, &st::menuIconPin);
 
@@ -1021,7 +1124,7 @@ void AddMessageMenuActions(
 				|| t.contains(u"flowchart"_q, Qt::CaseInsensitive);
 		}
 		if (hasCodeOrDiagram) {
-			menu->addAction(u"Код: Diff / JSON / Mermaid"_q, [=] {
+			menu->addAction(TgLoc(u"Код: Diff / JSON / Mermaid"_q, u"Code: Diff / JSON / Mermaid"_q), [=] {
 				if (const auto current = session->data().message(itemId)) {
 					Caelestia::ShowCodeDiffBox(controller, current);
 				}
@@ -1043,7 +1146,7 @@ void ShowEditHistoryBox(
 	const auto showDiff = Bool(u"edit_history_diff"_q, true);
 
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"История изменений"_q));
+		box->setTitle(rpl::single(TgLoc(u"История изменений"_q, u"Edit history"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto addPlain = [&](const QString &title, const QString &text) {
@@ -1087,30 +1190,30 @@ void ShowEditHistoryBox(
 					list[i - 1].second,
 					list[i].second);
 			}
-			addDiff(u"Текущая версия"_q, list.back().second, current);
+			addDiff(TgLoc(u"Текущая версия"_q, u"Current version"_q), list.back().second, current);
 		} else {
 			for (const auto &[date, text] : list) {
 				addPlain(FormatFullDate(date), text);
 			}
-			addPlain(u"Текущая версия"_q, current);
+			addPlain(TgLoc(u"Текущая версия"_q, u"Current version"_q), current);
 		}
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(rpl::single(TgLoc(u"Закрыть"_q, u"Close"_q)), [=] { box->closeBox(); });
 	}));
 }
 
 void ShowDeletedLogBox(not_null<Window::SessionController*> controller) {
 	if (Caelestia::DecoyModeActive()) {
 		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-			box->setTitle(rpl::single(u"Журнал удалённых сообщений"_q));
+			box->setTitle(rpl::single(TgLoc(u"Журнал удалённых сообщений"_q, u"Deleted messages log"_q)));
 			box->setWidth(st::boxWideWidth);
 			box->addRow(
 				object_ptr<Ui::FlatLabel>(
 					box,
-					rpl::single(u"Нет сохранённых удалённых сообщений"_q),
+					rpl::single(TgLoc(u"Нет сохранённых удалённых сообщений"_q, u"No saved deleted messages"_q)),
 					st::boxLabel),
 				st::boxRowPadding);
-			box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+			box->addButton(rpl::single(TgLoc(u"Закрыть"_q, u"Close"_q)), [=] { box->closeBox(); });
 		}));
 		return;
 	}
@@ -1118,14 +1221,14 @@ void ShowDeletedLogBox(not_null<Window::SessionController*> controller) {
 	const auto peers = session->data().caelestiaAllDeletedPeers();
 
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Журнал удалённых сообщений"_q));
+		box->setTitle(rpl::single(TgLoc(u"Журнал удалённых сообщений"_q, u"Deleted messages log"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		if (peers.empty()) {
 			box->addRow(
 				object_ptr<Ui::FlatLabel>(
 					box,
-					rpl::single(u"Сохранённых удалённых сообщений нет"_q),
+					rpl::single(TgLoc(u"Сохранённых удалённых сообщений нет"_q, u"No saved deleted messages"_q)),
 					st::boxLabel),
 				st::boxRowPadding);
 		} else {
@@ -1139,7 +1242,7 @@ void ShowDeletedLogBox(not_null<Window::SessionController*> controller) {
 					? peer->name()
 					: QString::number(peerId.value & PeerId::kChatTypeMask);
 				const auto countText = QString::number(stored.size())
-					+ u" сообщ."_q;
+					+ TgLoc(u" сообщ."_q, u" msgs"_q);
 				const auto button = box->addRow(
 					object_ptr<Ui::SettingsButton>(
 						box,
@@ -1184,7 +1287,7 @@ void ShowDeletedLogBox(not_null<Window::SessionController*> controller) {
 								st::boxRowPadding);
 							msgLabel->setSelectable(true);
 						}
-						inner->addLeftButton(rpl::single(u"Перейти"_q), [=] {
+						inner->addLeftButton(rpl::single(TgLoc(u"Перейти"_q, u"Jump to chat"_q)), [=] {
 							inner->closeBox();
 							box->closeBox();
 							controller->showPeerHistory(
@@ -1192,7 +1295,7 @@ void ShowDeletedLogBox(not_null<Window::SessionController*> controller) {
 								Window::SectionShow::Way::ClearStack,
 								lastId ? lastId : ShowAtUnreadMsgId);
 						});
-						inner->addButton(rpl::single(u"Закрыть"_q), [=] {
+						inner->addButton(rpl::single(TgLoc(u"Закрыть"_q, u"Close"_q)), [=] {
 							inner->closeBox();
 						});
 					}));
@@ -1200,7 +1303,7 @@ void ShowDeletedLogBox(not_null<Window::SessionController*> controller) {
 			}
 		}
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(rpl::single(TgLoc(u"Закрыть"_q, u"Close"_q)), [=] { box->closeBox(); });
 	}));
 }
 

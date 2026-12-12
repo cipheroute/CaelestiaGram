@@ -21,7 +21,6 @@
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/view/history_view_element.h"
-#include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
@@ -71,6 +70,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <optional>
 #include <vector>
 
 namespace Caelestia {
@@ -84,6 +85,11 @@ constexpr auto kCacheCleanupRepeatInterval = crl::time(6) * 60 * 60 * 1000;
 constexpr auto kMaxVisitedPeers = size_t(12);
 
 std::atomic<bool> gSystemDndActive{ false };
+std::mutex gIpcWriteMutex;
+std::atomic<uint64_t> gIpcWriteSeq{ 0 };
+std::mutex gSnoozeWriteMutex;
+std::atomic<uint64_t> gSnoozeWriteSeq{ 0 };
+std::optional<QJsonArray> gSnoozesCache;
 
 [[nodiscard]] std::vector<uint64> &VisitedPeers() {
 	static auto peers = std::vector<uint64>();
@@ -189,22 +195,24 @@ void CleanupOldCache() {
 		return;
 	}
 	const auto cacheDir = cWorkingDir() + u"tdata/user_data/cache"_q;
-	if (!QDir(cacheDir).exists()) {
-		return;
-	}
-	const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-days);
-	auto it = QDirIterator(
-		cacheDir,
-		QDir::Files,
-		QDirIterator::Subdirectories);
-	while (it.hasNext()) {
-		it.next();
-		const auto info = it.fileInfo();
-		const auto modified = info.lastModified().toUTC();
-		if (modified.isValid() && modified < cutoff) {
-			QFile::remove(info.absoluteFilePath());
+	crl::async([cacheDir, days] {
+		if (!QDir(cacheDir).exists()) {
+			return;
 		}
-	}
+		const auto cutoff = QDateTime::currentDateTimeUtc().addDays(-days);
+		auto it = QDirIterator(
+			cacheDir,
+			QDir::Files,
+			QDirIterator::Subdirectories);
+		while (it.hasNext()) {
+			it.next();
+			const auto info = it.fileInfo();
+			const auto modified = info.lastModified().toUTC();
+			if (modified.isValid() && modified < cutoff) {
+				QFile::remove(info.absoluteFilePath());
+			}
+		}
+	});
 }
 
 [[nodiscard]] QString SnoozePath() {
@@ -217,22 +225,39 @@ void CleanupOldCache() {
 }
 
 [[nodiscard]] QJsonArray LoadSnoozes() {
-	auto file = QFile(SnoozePath());
-	if (!file.open(QIODevice::ReadOnly)) {
-		return {};
+	if (gSnoozesCache.has_value()) {
+		return *gSnoozesCache;
 	}
-	const auto doc = QJsonDocument::fromJson(file.readAll());
-	return doc.isArray() ? doc.array() : QJsonArray();
+	std::scoped_lock lock(gSnoozeWriteMutex);
+	auto file = QFile(SnoozePath());
+	auto result = QJsonArray();
+	if (file.open(QIODevice::ReadOnly)) {
+		const auto doc = QJsonDocument::fromJson(file.readAll());
+		if (doc.isArray()) {
+			result = doc.array();
+		}
+	}
+	gSnoozesCache = result;
+	return *gSnoozesCache;
 }
 
 void SaveSnoozes(const QJsonArray &array) {
+	gSnoozesCache = array;
+	const auto bytes = QJsonDocument(array).toJson(QJsonDocument::Compact);
+	const auto seq = ++gSnoozeWriteSeq;
 	const auto path = SnoozePath();
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	auto file = QSaveFile(path);
-	if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-		file.write(QJsonDocument(array).toJson(QJsonDocument::Compact));
-		file.commit();
-	}
+	crl::async([seq, path, bytes] {
+		std::scoped_lock lock(gSnoozeWriteMutex);
+		if (seq != gSnoozeWriteSeq.load()) {
+			return;
+		}
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		auto file = QSaveFile(path);
+		if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+			file.write(bytes);
+			file.commit();
+		}
+	});
 }
 
 [[nodiscard]] QString IpcStatusPath() {
@@ -263,13 +288,20 @@ void WriteIpcStatus() {
 		return;
 	}
 	lastPayload = payload;
+	const auto seq = ++gIpcWriteSeq;
 	const auto path = IpcStatusPath();
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	auto file = QSaveFile(path);
-	if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-		file.write(payload);
-		file.commit();
-	}
+	crl::async([seq, path, payload] {
+		std::scoped_lock lock(gIpcWriteMutex);
+		if (seq != gIpcWriteSeq.load()) {
+			return;
+		}
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		auto file = QSaveFile(path);
+		if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+			file.write(payload);
+			file.commit();
+		}
+	});
 }
 
 void ProcessDueSnoozes() {
@@ -322,16 +354,6 @@ void ProcessDueSnoozes() {
 	if (changed) {
 		SaveSnoozes(remaining);
 	}
-}
-
-[[nodiscard]] bool IsRussianLang() {
-	const auto &lang = Lang::GetInstance();
-	return lang.id().startsWith(u"ru"_q)
-		|| lang.baseId().startsWith(u"ru"_q);
-}
-
-[[nodiscard]] QString Loc(const QString &ru, const QString &en) {
-	return IsRussianLang() ? ru : en;
 }
 
 } // namespace

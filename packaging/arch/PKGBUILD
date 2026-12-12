@@ -1,6 +1,6 @@
 # Maintainer: cipheroute <https://github.com/cipheroute>
 pkgname=caelestiagram-bin
-pkgver=7.4.7.1
+pkgver=7.4.7.2
 pkgrel=1
 pkgdesc="Fast, expressive Material Design 3 Telegram desktop client for Linux"
 arch=('x86_64')
@@ -44,7 +44,7 @@ optdepends=(
   'ollama: local on-device AI features'
 )
 source=("CaelestiaGram-v${pkgver}-linux-x86_64.tar.zst::${url}/releases/download/v${pkgver}/CaelestiaGram-v${pkgver}-linux-x86_64.tar.zst")
-sha256sums=('873a01cc78092c0995680802418b4131f043211c99528f3dabefc1c99388492b')
+sha256sums=('0b8fd859da65e6abb6d5516325145e8cdade479c0c80f3e9375487dd5d2ec6f8')
 
 package() {
   local _src="${srcdir}/CaelestiaGram-v${pkgver}-linux-x86_64"

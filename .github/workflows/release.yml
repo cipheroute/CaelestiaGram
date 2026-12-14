@@ -104,7 +104,6 @@ jobs:
             -v "${{ runner.temp }}/cargo:/tmp/cargo" \
             -e HOME=/tmp \
             -e CARGO_HOME=/tmp/cargo \
-            -e CCACHE_DISABLE=false \
             -e CCACHE_DIR=/tmp/ccache \
             -e CCACHE_BASEDIR=/usr/src/tdesktop \
             -e CCACHE_MAXSIZE=4G \
@@ -112,6 +111,7 @@ jobs:
             ghcr.io/telegramdesktop/tdesktop/centos_env:latest \
             bash -lc '
               set -euo pipefail
+              unset CCACHE_DISABLE
               cd /usr/src/tdesktop
               git config --global --add safe.directory /usr/src/tdesktop || true
               ./Telegram/configure.sh -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_ENABLE_LTO=OFF $API_ARGS

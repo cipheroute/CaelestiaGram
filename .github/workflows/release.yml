@@ -78,21 +78,21 @@ jobs:
           echo "publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        id: ccache-restore
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
           key: ccache-linux-${{ hashFiles('Telegram/build/version', 'Telegram/CMakeLists.txt') }}-${{ github.sha }}
           restore-keys: |
             ccache-linux-${{ hashFiles('Telegram/build/version', 'Telegram/CMakeLists.txt') }}-
             ccache-linux-
-          save-always: true
 
       - name: Restore tg_owt (7.4.7)
-        uses: actions/cache@v4
+        id: tg-owt-restore
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/tg_owt
           key: tg_owt-centos_env-a9d098a8f126dff818889d56f4241d7d2aaac9c1
-          save-always: true
 
       - name: Build portable Linux binary in centos_env
         env:
@@ -160,6 +160,20 @@ jobs:
               ./Telegram/configure.sh -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_ENABLE_LTO=OFF -Dtg_owt_DIR="$TG_OWT_DIR" $API_ARGS
               cmake --build out --config Release --target Telegram -j"$(nproc)"
             '
+
+      - name: Save tg_owt (7.4.7)
+        if: always() && steps.tg-owt-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/tg_owt
+          key: tg_owt-centos_env-a9d098a8f126dff818889d56f4241d7d2aaac9c1
+
+      - name: Save ccache
+        if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ hashFiles('Telegram/build/version', 'Telegram/CMakeLists.txt') }}-${{ github.sha }}
 
       - name: Download appimagetool
         run: |

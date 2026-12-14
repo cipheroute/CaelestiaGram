@@ -25,6 +25,7 @@ if [ -z "$TOOL" ] || [ ! -x "$TOOL" ]; then
 fi
 
 APPDIR="$(mktemp -d)"
+chmod 0755 "$APPDIR"
 trap 'rm -rf "$APPDIR"' EXIT
 
 mkdir -p \
@@ -113,6 +114,9 @@ fi
 exec "${HERE}/usr/bin/caelestia-gram" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
+
+chmod -R a+rX "$APPDIR"
+chmod 0755 "$APPDIR/AppRun" "$APPDIR/usr/bin/caelestia-gram"
 
 mkdir -p "$(dirname "$OUTPUT")"
 rm -f "$OUTPUT"

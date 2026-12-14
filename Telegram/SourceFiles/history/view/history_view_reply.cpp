@@ -300,14 +300,15 @@ void FillBackgroundEmoji(
 		const Ui::BackgroundEmojiCache &cache,
 		const QImage &firstGiftFrame,
 		float64 clipRadius) {
+	p.save();
+	const auto baseOpacity = p.opacity();
 	if (clipRadius > 0.) {
-		p.save();
 		auto hq = PainterHighQualityEnabler(p);
 		auto path = QPainterPath();
 		path.addRoundedRect(QRectF(rect), clipRadius, clipRadius);
 		p.setClipPath(path, Qt::IntersectClip);
 	} else {
-		p.setClipRect(rect);
+		p.setClipRect(rect, Qt::IntersectClip);
 	}
 
 	const auto &frames = cache.frames;
@@ -321,7 +322,7 @@ void FillBackgroundEmoji(
 		if (y >= rect.height()) {
 			return;
 		}
-		p.setOpacity(opacity);
+		p.setOpacity(baseOpacity * opacity);
 		p.drawImage(
 			right - style::ConvertScale(x + (quote ? 12 : 0)),
 			rect.y() + y,
@@ -352,12 +353,7 @@ void FillBackgroundEmoji(
 		paint(0, 48, 0, 0.24);
 	}
 
-	if (clipRadius > 0.) {
-		p.restore();
-	} else {
-		p.setClipping(false);
-		p.setOpacity(1.);
-	}
+	p.restore();
 }
 
 void FillBackgroundEmoji(

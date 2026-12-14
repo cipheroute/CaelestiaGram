@@ -2360,7 +2360,7 @@ void SetupThemeOptions(
 		auto isLiveSync = Caelestia::ThemeManager::Instance().schemeChanges(
 		) | rpl::map([] {
 			return Caelestia::ThemeManager::Instance().liveSchemeSync();
-		});
+		}) | rpl::distinct_until_changed();
 		const auto managedWrap = container->add(
 			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
 				container,

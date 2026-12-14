@@ -4844,7 +4844,7 @@ void ChatWidget::paintEvent(QPaintEvent *e) {
 	const auto aboveHeight = _topBar->height();
 	const auto bg = e->rect().intersected(
 		QRect(0, aboveHeight, width(), height() - aboveHeight));
-	if (Caelestia::ThemeManager::Instance().floatingPanels()) {
+	if (Caelestia::ThemeManager::Instance().floatingPanels() && y() > 0) {
 		if (const auto id = _theme->background().giftId) {
 			const auto fillHeight = controller()->content()->height();
 			const auto fill = QSize(width(), fillHeight);

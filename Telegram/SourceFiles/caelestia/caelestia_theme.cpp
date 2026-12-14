@@ -1896,6 +1896,8 @@ void ThemeManager::setLiveSchemeSync(bool enabled) {
 	if (enabled) {
 		reloadSchemeNow();
 	}
+	_impl->scheme.force_assign(_impl->scheme.current());
+	_impl->layoutChanges.fire({});
 }
 
 bool ThemeManager::floatingPanels() const {
@@ -2016,58 +2018,136 @@ rpl::producer<> ThemeManager::layoutChanges() const {
 }
 
 QColor ThemeManager::surfaceColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		return pal->windowBg()->c;
+	}
 	return RefineNeutralSurface(_impl->tokens.surface, _impl->scheme.current().dark);
 }
 
 QColor ThemeManager::surfaceBrightColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		const auto bg = pal->windowBg()->c;
+		const auto over = CompositeOver(pal->windowBgOver()->c, bg);
+		const auto ripple = CompositeOver(pal->windowBgRipple()->c, bg);
+		return IsDarkColor(bg) ? BlendColors(over, ripple, 0.5) : bg;
+	}
 	return RefineNeutralSurface(_impl->tokens.surfaceBright, _impl->scheme.current().dark);
 }
 
 QColor ThemeManager::surfaceContainerLowColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		return CompositeOver(pal->boxBg()->c, pal->windowBg()->c);
+	}
 	return RefineNeutralSurface(_impl->tokens.surfaceContainerLow, _impl->scheme.current().dark);
 }
 
 QColor ThemeManager::surfaceContainerColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		const auto bg = pal->windowBg()->c;
+		return BlendColors(
+			CompositeOver(pal->boxBg()->c, bg),
+			CompositeOver(pal->windowBgOver()->c, bg),
+			0.5);
+	}
 	return RefineNeutralSurface(_impl->tokens.surfaceContainer, _impl->scheme.current().dark);
 }
 
 QColor ThemeManager::surfaceContainerHighColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		return CompositeOver(pal->windowBgOver()->c, pal->windowBg()->c);
+	}
 	return RefineNeutralSurface(_impl->tokens.surfaceContainerHigh, _impl->scheme.current().dark);
 }
 
 QColor ThemeManager::surfaceContainerHighestColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		return CompositeOver(pal->windowBgRipple()->c, pal->windowBg()->c);
+	}
 	return RefineNeutralSurface(_impl->tokens.surfaceContainerHighest, _impl->scheme.current().dark);
 }
 
 QColor ThemeManager::primaryColor() const {
+	if (!_impl->liveSchemeSync) {
+		return style::main_palette::get()->windowBgActive()->c;
+	}
 	return _impl->effectiveTokens().primary;
 }
 
 QColor ThemeManager::onPrimaryColor() const {
+	if (!_impl->liveSchemeSync) {
+		return style::main_palette::get()->windowFgActive()->c;
+	}
 	return _impl->tokens.onPrimary;
 }
 
 QColor ThemeManager::primaryContainerColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		const auto bg = pal->windowBg()->c;
+		return BlendColors(
+			CompositeOver(pal->windowBgOver()->c, bg),
+			pal->windowBgActive()->c,
+			0.22);
+	}
 	return _impl->effectiveTokens().primaryContainer;
 }
 
 QColor ThemeManager::onPrimaryContainerColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		return BestContrastFg(
+			primaryContainerColor(),
+			{ pal->windowFg()->c, pal->windowFgActive()->c },
+			4.5);
+	}
 	return _impl->effectiveTokens().onPrimaryContainer;
 }
 
 QColor ThemeManager::secondaryContainerColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		const auto bg = pal->windowBg()->c;
+		return BlendColors(
+			CompositeOver(pal->windowBgOver()->c, bg),
+			pal->windowBgActive()->c,
+			0.14);
+	}
 	return _impl->effectiveTokens().secondaryContainer;
 }
 
 QColor ThemeManager::onSecondaryContainerColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		return BestContrastFg(
+			secondaryContainerColor(),
+			{ pal->windowFg()->c, pal->windowFgActive()->c },
+			4.5);
+	}
 	return _impl->tokens.onSecondaryContainer;
 }
 
 QColor ThemeManager::tertiaryColor() const {
+	if (!_impl->liveSchemeSync) {
+		return style::main_palette::get()->windowActiveTextFg()->c;
+	}
 	return _impl->tokens.tertiary;
 }
 
 QColor ThemeManager::outlineVariantColor() const {
+	if (!_impl->liveSchemeSync) {
+		const auto pal = style::main_palette::get();
+		const auto bg = pal->windowBg()->c;
+		return BlendColors(
+			bg,
+			CompositeOver(pal->windowSubTextFg()->c, bg),
+			0.45);
+	}
 	return _impl->tokens.outlineVariant;
 }
 
@@ -2292,7 +2372,10 @@ struct HostShadowState {
 				}
 			}
 			const auto dpr = overlay->devicePixelRatioF();
-			const auto dark = ThemeManager::Instance().currentScheme().dark;
+			const auto &theme = ThemeManager::Instance();
+			const auto dark = theme.liveSchemeSync()
+				? theme.currentScheme().dark
+				: IsDarkColor(theme.surfaceColor());
 			if (state->cache.isNull()
 				|| state->cacheSize != overlay->size()
 				|| state->cacheDpr != dpr
@@ -2413,12 +2496,23 @@ void AttachCardOverlay(
 
 			const auto active = ThemeManager::Instance().floatingPanels()
 				&& (!_insetDp.isNull() || _parent->y() > 0);
+			const auto visibilityChanged = (_overlay->isVisible() != active);
 			const auto targetRect = _parent->rect();
 			if (_overlay->geometry() != targetRect) {
 				_overlay->setGeometry(targetRect);
 			}
-			if (_overlay->isVisible() != active) {
+			if (visibilityChanged) {
 				_overlay->setVisible(active);
+				_parent->update();
+				if (!active) {
+					for (auto *child : _parent->findChildren<QWidget*>(
+							QString(),
+							Qt::FindDirectChildrenOnly)) {
+						if (child != _overlay.get() && child->isVisible()) {
+							child->update();
+						}
+					}
+				}
 			}
 			if (active) {
 				const auto inset = QMargins(
@@ -2527,7 +2621,9 @@ void AttachCardOverlay(
 
 	overlay->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
-		if (overlay->size().isEmpty()) {
+		if (!ThemeManager::Instance().floatingPanels()
+			|| (insetDp.isNull() && parent->y() <= 0)
+			|| overlay->size().isEmpty()) {
 			return;
 		}
 		const auto inset = QMargins(
@@ -2541,10 +2637,13 @@ void AttachCardOverlay(
 			|| cardRect.height() < 2.) {
 			return;
 		}
-		const auto surface = ThemeManager::Instance().surfaceColor();
-		const auto outline = ThemeManager::Instance().outlineVariantColor();
+		const auto &theme = ThemeManager::Instance();
+		const auto surface = theme.surfaceColor();
+		const auto outline = theme.outlineVariantColor();
 		const auto edgeStyle = Caelestia::PanelEdgeStyle();
-		const auto dark = ThemeManager::Instance().currentScheme().dark;
+		const auto dark = theme.liveSchemeSync()
+			? theme.currentScheme().dark
+			: IsDarkColor(surface);
 		const auto dpr = overlay->devicePixelRatioF();
 		if (cache->cache.isNull()
 			|| cache->size != overlay->size()

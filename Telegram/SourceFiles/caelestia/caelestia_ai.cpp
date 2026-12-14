@@ -104,7 +104,11 @@ QNetworkReply *PostChatCompletion(
 	}
 	const auto url = QUrl(endpoint);
 	if (!url.isValid()) {
-		done({}, u"Некорректный адрес AI-сервера (ai_endpoint)."_q);
+		done(
+			{},
+			Loc(
+				u"Некорректный адрес AI-сервера (ai_endpoint)."_q,
+				u"Invalid AI server URL (ai_endpoint)."_q));
 		return nullptr;
 	}
 
@@ -167,7 +171,11 @@ QNetworkReply *PostChatCompletion(
 			if (text.isEmpty()) {
 				done(
 					{},
-					ExtractErrorText(raw, u"Пустой ответ от AI-сервера."_q));
+					ExtractErrorText(
+						raw,
+						Loc(
+							u"Пустой ответ от AI-сервера."_q,
+							u"Empty response from AI server."_q)));
 				return;
 			}
 			done(text, {});
@@ -199,7 +207,9 @@ QNetworkReply *PostChatCompletion(
 			}
 			const auto sender = item->from()
 				? item->from()->name()
-				: (history->peer ? history->peer->name() : u"Участник"_q);
+				: (history->peer
+					? history->peer->name()
+					: Loc(u"Участник"_q, u"Member"_q));
 			lines.push_back(sender + u": "_q + text);
 		}
 	}
@@ -222,37 +232,50 @@ void ShowChatDigestBox(
 		not_null<History*> history) {
 	const auto messagesText = CollectRecentMessagesText(history);
 	if (messagesText.isEmpty()) {
-		controller->showToast(
-			u"Нет загруженных текстовых сообщений для анализа."_q);
+		controller->showToast(Loc(
+			u"Нет загруженных текстовых сообщений для анализа."_q,
+			u"No loaded text messages to analyze."_q));
 		return;
 	}
 
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Дайджест чата (AI)"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Дайджест чата (AI)"_q,
+			u"Chat digest (AI)"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto label = box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
-				rpl::single(u"Анализ переписки..."_q),
+				rpl::single(Loc(
+					u"Анализ переписки..."_q,
+					u"Analyzing chat history..."_q)),
 				st::boxLabel),
 			st::boxRowPadding);
 		label->setSelectable(true);
 
 		const auto resultText = std::make_shared<QString>();
-		box->addLeftButton(rpl::single(u"Копировать"_q), [=] {
-			if (!resultText->isEmpty()) {
-				QGuiApplication::clipboard()->setText(*resultText);
-			}
-		});
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addLeftButton(
+			rpl::single(Loc(u"Копировать"_q, u"Copy"_q)),
+			[=] {
+				if (!resultText->isEmpty()) {
+					QGuiApplication::clipboard()->setText(*resultText);
+				}
+			});
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 
 		const auto manager = new QNetworkAccessManager(box.get());
 		const auto weakBox = base::make_weak(box);
 		const auto weakLabel = base::make_weak(label);
 
-		const auto systemPrompt = u"Ты — полезный ассистент. Составь краткий дайджест переписки на русском языке в виде маркированного списка: основные темы, ссылки и задачи, важные упоминания. Без лишних вступлений."_q;
-		const auto userPrompt = u"Сообщения из чата:\n\n"_q + messagesText;
+		const auto systemPrompt = Loc(
+			u"Ты — полезный ассистент. Составь краткий дайджест переписки на русском языке в виде маркированного списка: основные темы, ссылки и задачи, важные упоминания. Без лишних вступлений."_q,
+			u"You are a helpful assistant. Write a concise chat digest in English as a bulleted list: main topics, links and tasks, important mentions. No extra intro."_q);
+		const auto userPrompt = Loc(
+			u"Сообщения из чата:\n\n"_q,
+			u"Chat messages:\n\n"_q) + messagesText;
 
 		PostChatCompletion(
 			manager,
@@ -263,7 +286,8 @@ void ShowChatDigestBox(
 					return;
 				}
 				if (!error.isEmpty()) {
-					weakLabel->setText(u"Ошибка: "_q + error);
+					weakLabel->setText(
+						Loc(u"Ошибка: "_q, u"Error: "_q) + error);
 					return;
 				}
 				*resultText = reply;
@@ -277,7 +301,9 @@ void ShowRewriteBox(
 		QString originalText,
 		Fn<void(QString)> apply) {
 	if (originalText.trimmed().isEmpty()) {
-		controller->showToast(u"Сначала введите текст."_q);
+		controller->showToast(Loc(
+			u"Сначала введите текст."_q,
+			u"Enter some text first."_q));
 		return;
 	}
 
@@ -285,7 +311,9 @@ void ShowRewriteBox(
 		originalText = std::move(originalText),
 		apply = std::move(apply)
 	](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Улучшить текст (AI)"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Улучшить текст (AI)"_q,
+			u"Improve text (AI)"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto manager = new QNetworkAccessManager(box.get());
@@ -298,20 +326,28 @@ void ShowRewriteBox(
 		};
 		const std::vector<ToneOption> tones = {
 			{
-				u"Исправить опечатки"_q,
-				u"Исправь орфографические, грамматические и пунктуационные ошибки. Сохрани смысл, стиль и язык оригинала. Верни только исправленный текст без комментариев."_q,
+				Loc(u"Исправить опечатки"_q, u"Fix typos"_q),
+				Loc(
+					u"Исправь орфографические, грамматические и пунктуационные ошибки. Сохрани смысл, стиль и язык оригинала. Верни только исправленный текст без комментариев."_q,
+					u"Fix spelling, grammar, and punctuation errors. Preserve the original meaning, style, and language. Return only the corrected text without commentary."_q),
 			},
 			{
-				u"Сделать короче"_q,
-				u"Сократи текст, оставив только главную мысль. Сохрани язык оригинала. Верни только итоговый текст без комментариев."_q,
+				Loc(u"Сделать короче"_q, u"Make shorter"_q),
+				Loc(
+					u"Сократи текст, оставив только главную мысль. Сохрани язык оригинала. Верни только итоговый текст без комментариев."_q,
+					u"Shorten the text, keeping only the main point. Preserve the original language. Return only the final text without commentary."_q),
 			},
 			{
-				u"Деловой стиль"_q,
-				u"Перепиши текст в вежливом деловом стиле. Сохрани смысл и язык оригинала. Верни только итоговый текст без комментариев."_q,
+				Loc(u"Деловой стиль"_q, u"Professional tone"_q),
+				Loc(
+					u"Перепиши текст в вежливом деловом стиле. Сохрани смысл и язык оригинала. Верни только итоговый текст без комментариев."_q,
+					u"Rewrite the text in a polite professional tone. Preserve the original meaning and language. Return only the final text without commentary."_q),
 			},
 			{
-				u"Дружелюбнее"_q,
-				u"Перепиши текст в более тёплом и дружелюбном тоне. Сохрани смысл и язык оригинала. Верни только итоговый текст без комментариев."_q,
+				Loc(u"Дружелюбнее"_q, u"Friendlier tone"_q),
+				Loc(
+					u"Перепиши текст в более тёплом и дружелюбном тоне. Сохрани смысл и язык оригинала. Верни только итоговый текст без комментариев."_q,
+					u"Rewrite the text in a warmer and friendlier tone. Preserve the original meaning and language. Return only the final text without commentary."_q),
 			},
 		};
 
@@ -335,7 +371,7 @@ void ShowRewriteBox(
 				}
 				*resultText = QString();
 				if (const auto label = previewLabelPtr->data()) {
-					label->setText(u"Генерация..."_q);
+					label->setText(Loc(u"Генерация..."_q, u"Generating..."_q));
 				}
 				*activeReply = PostChatCompletion(
 					manager,
@@ -348,7 +384,8 @@ void ShowRewriteBox(
 						}
 						*activeReply = nullptr;
 						if (!error.isEmpty()) {
-							label->setText(u"Ошибка: "_q + error);
+							label->setText(
+								Loc(u"Ошибка: "_q, u"Error: "_q) + error);
 							return;
 						}
 						*resultText = reply;
@@ -370,13 +407,17 @@ void ShowRewriteBox(
 		previewLabel->setSelectable(true);
 		*previewLabelPtr = previewLabel;
 
-		box->addButton(rpl::single(u"Применить"_q), [=] {
-			if (!resultText->isEmpty() && apply) {
-				apply(*resultText);
-				box->closeBox();
-			}
-		});
-		box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Применить"_q, u"Apply"_q)),
+			[=] {
+				if (!resultText->isEmpty() && apply) {
+					apply(*resultText);
+					box->closeBox();
+				}
+			});
+		box->addButton(
+			rpl::single(Loc(u"Отмена"_q, u"Cancel"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 

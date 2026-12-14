@@ -497,9 +497,14 @@ void Widget::paintEvent(QPaintEvent *e) {
 		p.drawRoundedRect(card, r, r);
 		auto rim = st::windowFg->c;
 		rim.setAlphaF(0.06f);
-		p.setPen(QPen(rim, 1.0));
+		const auto strokeW = float64(style::ConvertScaleExact(1.0));
+		const auto halfStroke = strokeW / 2.0;
+		p.setPen(QPen(rim, strokeW));
 		p.setBrush(Qt::NoBrush);
-		p.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), r, r);
+		p.drawRoundedRect(
+			card.adjusted(halfStroke, halfStroke, -halfStroke, -halfStroke),
+			std::max(0.0, r - halfStroke),
+			std::max(0.0, r - halfStroke));
 		return;
 	}
 	auto fill = e->rect().intersected(

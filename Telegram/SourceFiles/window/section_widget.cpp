@@ -246,7 +246,10 @@ AbstractSectionWidget::AbstractSectionWidget(
 	}) | rpl::flatten_latest() | rpl::on_next([=] {
 		update();
 	}, lifetime());
-	Caelestia::ThemeManager::Instance().layoutChanges(
+	rpl::merge(
+		Caelestia::ThemeManager::Instance().layoutChanges(),
+		Caelestia::ThemeManager::Instance().schemeChanges() | rpl::to_empty,
+		style::PaletteChanged()
 	) | rpl::on_next([=] {
 		update();
 	}, lifetime());

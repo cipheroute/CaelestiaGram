@@ -344,7 +344,10 @@ void FilledSlider::paintEvent(QPaintEvent *e) {
 			const auto maxAmp = std::min(
 				float64(style::ConvertScale(2.0)) + over * style::ConvertScale(0.6),
 				std::max(0.0, (height() - strokeW) * 0.42));
-			const auto phase = (double(crl::now() % 100000) / 1000.0) * 5.0;
+			static const auto kPhaseOrigin = crl::now();
+			const auto phase = std::fmod(
+				(float64(crl::now() - kPhaseOrigin) / 1000.0) * 5.0,
+				2.0 * M_PI);
 			const auto steps = std::clamp(int(std::ceil(activeLen / 2.0)), 8, 220);
 
 			QPainterPath wavePath;

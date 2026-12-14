@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_user_privacy.h"
 #include "apiwrap.h"
 #include "boxes/edit_privacy_box.h"
+#include "caelestia/caelestia_config.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "settings/sections/settings_privacy_security.h"
@@ -35,6 +36,19 @@ namespace {
 		[] {},
 		lifetime);
 	return result;
+}
+
+[[nodiscard]] QString ResolveCustomTitle(const QString &customTitle) {
+	if (customTitle.isEmpty()) {
+		return QString();
+	}
+	const auto sep = customTitle.indexOf(QChar('\n'));
+	if (sep >= 0) {
+		return Caelestia::Loc(
+			customTitle.left(sep),
+			customTitle.mid(sep + 1));
+	}
+	return customTitle;
 }
 
 } // namespace
@@ -117,7 +131,7 @@ std::vector<SearchEntry> SearchRegistry::collectAll(
 		if (meta->parentId) {
 			result.push_back({
 				.title = !meta->customTitle.isEmpty()
-					? meta->customTitle
+					? ResolveCustomTitle(meta->customTitle)
 					: (*meta->title)(tr::now),
 				.keywords = meta->keywords,
 				.section = sectionId,
@@ -138,7 +152,7 @@ QString SearchRegistry::sectionTitle(Type sectionId) const {
 		return QString();
 	}
 	return !it->second->customTitle.isEmpty()
-		? it->second->customTitle
+		? ResolveCustomTitle(it->second->customTitle)
 		: (*it->second->title)(tr::now);
 }
 

@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_bot.h"
 #include "apiwrap.h"
 #include "base/weak_ptr.h"
+#include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_streamer.h"
 #include "core/click_handler_types.h"
 #include "core/ui_integration.h"
@@ -39,9 +40,12 @@ namespace {
 [[nodiscard]] Ui::MessageBarContent ContentWithoutPreview(
 		not_null<HistoryItem*> item,
 		Fn<void()> repaint) {
+	const auto peer = item->history()->peer;
 	return Ui::MessageBarContent{
 		.text = Caelestia::Streamer::DemoMode()
 			? TextWithEntities{ Caelestia::Streamer::DemoMessageText(item->id.bare) }
+			: Caelestia::Streamer::HideTextOf(peer)
+			? TextWithEntities{ Caelestia::Streamer::PlaceholderName() }
 			: item->inReplyText(),
 		.context = Core::TextContext({
 			.session = &item->history()->session(),
@@ -139,12 +143,20 @@ QImage PreviewImage::image(int size) {
 		) | rpl::on_next([=] {
 			itemLifetime->destroy();
 		}, *itemLifetime);
-		changes->messageFlagsValue(
-			item,
-			Data::MessageUpdate::Flag::Edited
+		rpl::merge(
+			changes->messageFlagsValue(
+				item,
+				Data::MessageUpdate::Flag::Edited
+			) | rpl::to_empty,
+			Caelestia::Streamer::ActiveValue() | rpl::skip(1) | rpl::to_empty,
+			Caelestia::Config::Instance().changes(
+			) | rpl::filter([](const QString &key) {
+				return key.startsWith(u"streamer_"_q);
+			}) | rpl::to_empty
 		) | rpl::map([=]() -> rpl::producer<Ui::MessageBarContent> {
 			const auto media = item->media();
 			if (Caelestia::Streamer::DemoMode()
+				|| Caelestia::Streamer::HideTextOf(item->history()->peer)
 				|| !media
 				|| !media->hasReplyPreview()) {
 				return rpl::single(ContentWithoutPreview(item, repaint));

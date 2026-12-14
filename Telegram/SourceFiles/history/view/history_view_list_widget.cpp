@@ -789,7 +789,19 @@ ListWidget::ListWidget(
 
 	_delegate->listChatWideValue(
 	) | rpl::on_next([=](bool wide) {
+		const auto changed = _chatWideInitialized && (_isChatWide != wide);
 		_isChatWide = wide;
+		if (!_chatWideInitialized) {
+			_chatWideInitialized = true;
+		} else if (changed) {
+			const auto from = _chatWideAnimation.value(wide ? 0. : 1.);
+			_chatWideAnimation.start(
+				[=] { update(); },
+				from,
+				wide ? 1. : 0.,
+				st::slideDuration,
+				anim::easeOutCubic);
+		}
 		if (_overlayHost) {
 			_overlayHost->hide();
 		}
@@ -3491,6 +3503,9 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 
 	auto context = preparePaintContext(clip);
 	context.highlightPathCache = &_highlightPathCache;
+	context.chatWideProgress = _chatWideAnimation.animating()
+		? _chatWideAnimation.value(_isChatWide ? 1. : 0.)
+		: -1.;
 	const auto about = _aboutView
 		? _aboutView
 		: _delegate->listAboutView();
@@ -3673,6 +3688,19 @@ void ListWidget::paintUserpics(
 		// paint the userpic if it intersects the painted rect
 		if (userpicTop + st::msgPhotoSize > clip.top()) {
 			const auto item = view->data();
+			const auto userpicFade = (context.chatWideProgress >= 0.)
+				&& (item->history()->peer->isUser() || view->hasOutLayout());
+			const auto savedOpacity = p.opacity();
+			const auto userpicShift = userpicFade
+				? int(base::SafeRound(
+					-st::msgPhotoSkip * (1. - context.chatWideProgress) * 0.4))
+				: 0;
+			if (userpicFade) {
+				p.setOpacity(savedOpacity * context.chatWideProgress);
+				if (userpicShift) {
+					p.translate(userpicShift, 0);
+				}
+			}
 			const auto shift = context.gestureHorizontal.visualTranslationFor(
 				item->id.bare);
 			if (shift) {
@@ -3740,6 +3768,12 @@ void ListWidget::paintUserpics(
 			}
 			if (shift) {
 				p.translate(-shift, 0);
+			}
+			if (userpicFade) {
+				if (userpicShift) {
+					p.translate(-userpicShift, 0);
+				}
+				p.setOpacity(savedOpacity);
 			}
 		}
 		return true;
@@ -3822,6 +3856,20 @@ void ListWidget::paintDates(
 				p.setOpacity(opacity);
 				int dateY = /*noFloatingDate ? itemtop :*/ (dateTop - st::msgServiceMargin.top());
 				int width = view->width();
+				const auto dateShift = (context.chatWideProgress >= 0.)
+					? [&] {
+						const auto wideMax = std::min(width, WideChatWidth());
+						const auto delta = (width - wideMax) / 2;
+						return _isChatWide
+							? int(base::SafeRound(
+								delta * (1. - context.chatWideProgress)))
+							: int(base::SafeRound(
+								-delta * context.chatWideProgress));
+					}()
+					: 0;
+				if (dateShift) {
+					p.translate(dateShift, 0);
+				}
 				if (const auto date = view->Get<HistoryView::DateBadge>()) {
 					date->paint(p, context.st, dateY, width, _isChatWide);
 				} else {
@@ -3834,6 +3882,9 @@ void ListWidget::paintDates(
 						dateY,
 						width,
 						_isChatWide);
+				}
+				if (dateShift) {
+					p.translate(-dateShift, 0);
 				}
 			}
 		}
@@ -3866,6 +3917,20 @@ void ListWidget::paintForumThreadBars(
 		if (barTop < clip.top() + clip.height()) {
 			const auto barY = barTop - st::msgServiceMargin.top();
 			const auto width = view->width();
+			const auto dateShift = (context.chatWideProgress >= 0.)
+				? [&] {
+					const auto wideMax = std::min(width, WideChatWidth());
+					const auto delta = (width - wideMax) / 2;
+					return _isChatWide
+						? int(base::SafeRound(
+							delta * (1. - context.chatWideProgress)))
+						: int(base::SafeRound(
+							-delta * context.chatWideProgress));
+				}()
+				: 0;
+			if (dateShift) {
+				p.translate(dateShift, 0);
+			}
 			if (const auto bar = view->Get<ForumThreadBar>()) {
 				bar->paint(p, context.st, barY, width, _isChatWide, !barInPlace);
 			} else {
@@ -3877,6 +3942,9 @@ void ListWidget::paintForumThreadBars(
 					barY,
 					width,
 					_isChatWide);
+			}
+			if (dateShift) {
+				p.translate(-dateShift, 0);
 			}
 		}
 		return true;

@@ -68,14 +68,8 @@ namespace {
 
 constexpr auto kMaxQuickActions = 5;
 
-[[nodiscard]] bool IsTelegramRussian() {
-	const auto &lang = Lang::GetInstance();
-	return lang.id().startsWith(u"ru"_q)
-		|| lang.baseId().startsWith(u"ru"_q);
-}
-
 [[nodiscard]] QString TgLoc(const QString &ru, const QString &en) {
-	return IsTelegramRussian() ? ru : en;
+	return Caelestia::Loc(ru, en);
 }
 
 class DetailAction final : public Ui::Menu::ItemBase {
@@ -345,13 +339,22 @@ QuickRow::QuickRow(
 			|| type == QEvent::Enter) {
 			updateHovered();
 		} else if (type == QEvent::MouseButtonPress) {
+			const auto me = static_cast<QMouseEvent*>(e.get());
 			updateHovered();
-			if (_hovered >= 0) {
-				_pressed = _hovered;
-				update();
+			if (me->button() == Qt::LeftButton) {
+				if (_hovered >= 0) {
+					_pressed = _hovered;
+					update();
+					return base::EventFilterResult::Cancel;
+				}
+			} else if (_hovered >= 0) {
 				return base::EventFilterResult::Cancel;
 			}
 		} else if (type == QEvent::MouseButtonRelease && _pressed >= 0) {
+			const auto me = static_cast<QMouseEvent*>(e.get());
+			if (me->button() != Qt::LeftButton) {
+				return base::EventFilterResult::Continue;
+			}
 			updateHovered();
 			const auto pressed = std::exchange(_pressed, -1);
 			update();

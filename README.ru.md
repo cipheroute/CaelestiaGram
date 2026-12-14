@@ -120,9 +120,13 @@
 
 ### Быстрая установка (готовый бинарник)
 
+Для установки требуются `curl`, `tar`, `xz` (или `zstd`) и `sha256sum`:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash
 ```
+
+Кросс-дистрибутивные релизы для `x86_64` (`glibc 2.28+`: Ubuntu, Debian, Fedora, Mint, Arch) выходят в виде портативного архива `.tar.xz` (устанавливается через `install.sh` с лаунчером `~/.local/bin/caelestia-gram`) и единого `.AppImage` — оба формата поддерживают встроенное автообновление с проверкой SHA-256. Для других архитектур или более старых систем используйте сборку из исходников.
 
 Во время установки скрипт спросит, включать ли **автоматическую проверку обновлений** с GitHub Releases (`[Y/n]`). Поведение можно задать флагами или переключить в любой момент в **Настройки → CaelestiaGram → Система, резервные копии и IPC**:
 
@@ -133,7 +137,10 @@ curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scrip
 # Установить без автообновлений (клиент не делает фоновых запросов)
 curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --no-autoupdate
 
-# Собрать и установить локально из исходников
+# Установить конкретный тег релиза (префикс 'v' опционален, например v7.4.7.3 или 7.4.7.3)
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --version v7.4.7.3
+
+# Собрать и установить локально из исходников (требуются тулчейн и каталог .deps/)
 curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --from-source
 
 # Удалить клиент (папка с аккаунтом Telegram tdata не затрагивается)
@@ -152,6 +159,18 @@ makepkg -si
 ---
 
 ## Сборка из исходников (Linux)
+
+### Требования и каталог `.deps/`
+
+Перед сборкой (вручную через `scripts/build.sh` или через `install.sh --from-source`) необходимо подготовить:
+
+- **Инструменты сборки:** `git`, `cmake`, `ninja`, `clang`, `clang++`, `mold`, `ccache`, а также системные пакеты разработки Qt6 и зависимостей Telegram Desktop.
+- **Предсобранный каталог `.deps/`** (исключён из Git через `.gitignore` и не скачивается через `git clone --recursive`):
+  - `.deps/td/install/lib/cmake/tde2e` (`tde2e`)
+  - `.deps/wallet-engine-0.0.7/install` (`wallet_engine`)
+  - `.deps/tg_owt-r500/usr/lib/cmake/tg_owt` (или системный `tg_owt`)
+
+Скрипты `scripts/build.sh` и `install.sh --from-source` проверяют наличие тулчейна и `.deps/` перед запуском CMake.
 
 ### 1. Клонируйте репозиторий
 

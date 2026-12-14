@@ -183,6 +183,11 @@ Cover::Cover(
 	const auto hook = [=](Ui::FlatLabel::ContextMenuRequest request) {
 		if (request.selection.empty()) {
 			const auto callback = [=] {
+				if (Caelestia::Streamer::DemoMode()) {
+					QGuiApplication::clipboard()->setText(
+						Caelestia::Streamer::SelfPhoneText(_phoneText));
+					return;
+				}
 				Info::Profile::CopyPhoneToClipboard(
 					Info::Profile::PhoneValue(_user));
 			};
@@ -287,6 +292,15 @@ void Cover::initViewers() {
 	) | rpl::skip(1) | rpl::on_next([=] {
 		updatePhoneText();
 	}, lifetime());
+	Caelestia::Config::Instance().changes(
+	) | rpl::filter([](const QString &key) {
+		return key == u"streamer_mode"_q
+			|| key == u"streamer_phone"_q
+			|| key == u"streamer_full"_q
+			|| key == u"caelestia_language"_q;
+	}) | rpl::on_next([=] {
+		updatePhoneText();
+	}, lifetime());
 
 	Info::Profile::UsernameValue(
 		_user
@@ -342,9 +356,16 @@ void Cover::refreshNameGeometry(int newWidth) {
 }
 
 void Cover::updatePhoneText() {
+	if (Caelestia::Streamer::DemoMode()) {
+		_phone->setText(Caelestia::Streamer::SelfPhoneText(_phoneText));
+		refreshPhoneGeometry(width());
+		return;
+	}
 	const auto mode = Caelestia::SelfPhoneMode();
 	if (mode == Caelestia::PhoneMode::Unknown) {
-		_phone->setText(u"Скрытый номер"_q);
+		_phone->setText(Caelestia::Loc(
+			u"Скрытый номер"_q,
+			u"Hidden number"_q));
 	} else if (_user->session().settings().phoneNumberHidden()
 		|| mode == Caelestia::PhoneMode::Spoiler) {
 		_phone->setMarkedText(

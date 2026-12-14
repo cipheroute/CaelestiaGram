@@ -426,11 +426,12 @@ HistoryWidget::HistoryWidget(
 	_topBarDropShadow->hide();
 	_topBarDropShadow->paintRequest(
 	) | rpl::on_next([=] {
-		auto p = QPainter(_topBarDropShadow);
 		const auto h = _topBarDropShadow->height();
-		if (h <= 0) {
+		const auto chatTheme = customChatTheme();
+		if (h <= 0 || (chatTheme && chatTheme->background().giftId != 0)) {
 			return;
 		}
+		auto p = QPainter(_topBarDropShadow);
 		const auto &theme = Caelestia::ThemeManager::Instance();
 		const auto clean = theme.cleanChatSurface();
 		const auto baseBg = clean
@@ -451,6 +452,12 @@ HistoryWidget::HistoryWidget(
 		p.setPen(Qt::NoPen);
 		p.setBrush(grad);
 		p.drawRect(_topBarDropShadow->rect());
+	}, _topBarDropShadow->lifetime());
+	rpl::merge(
+		style::PaletteChanged(),
+		Caelestia::ThemeManager::Instance().layoutChanges()
+	) | rpl::on_next([=] {
+		_topBarDropShadow->update();
 	}, _topBarDropShadow->lifetime());
 
 	// The controls inside these are created in an order of their own - the
@@ -8932,7 +8939,13 @@ void HistoryWidget::updateControlsGeometry() {
 	if (Caelestia::ThemeManager::Instance().floatingPanels()) {
 		_topShadow->hide();
 		if (_topBarDropShadow) {
-			const auto showDrop = (_peer != nullptr && _scroll->isVisible());
+			auto showDrop = (_peer != nullptr && _scroll->isVisible());
+			if (showDrop) {
+				const auto chatTheme = customChatTheme();
+				if (chatTheme && chatTheme->background().giftId != 0) {
+					showDrop = false;
+				}
+			}
 			_topBarDropShadow->setVisible(showDrop);
 			if (showDrop) {
 				_topBarDropShadow->setGeometryToLeft(
@@ -12445,7 +12458,8 @@ void HistoryWidget::paintEditHeader(
 bool HistoryWidget::paintShowAnimationFrame() {
 	if (_showAnimation) {
 		Painter p(this);
-		if (Caelestia::ThemeManager::Instance().floatingPanels()) {
+		if (Caelestia::ThemeManager::Instance().floatingPanels()
+			&& y() > 0) {
 			const auto r = std::min(
 				float64(style::ConvertScale(28)),
 				std::min(width(), height()) / 2.);
@@ -12471,7 +12485,8 @@ void HistoryWidget::paintEvent(QPaintEvent *e) {
 		updateListSize();
 	}
 
-	const auto floating = Caelestia::ThemeManager::Instance().floatingPanels();
+	const auto floating = Caelestia::ThemeManager::Instance().floatingPanels()
+		&& (y() > 0);
 	const auto clip = e->rect();
 	if (floating) {
 		const auto theme = controller()->currentChatTheme();

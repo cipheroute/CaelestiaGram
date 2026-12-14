@@ -219,10 +219,31 @@ base::options::toggle ShowChannelJoinedBelowAbout({
 	.description = "Show when you join Channel under its Description.",
 });
 
+[[nodiscard]] rpl::producer<> StreamerChanges() {
+	return rpl::merge(
+		Caelestia::Streamer::ActiveValue() | rpl::skip(1) | rpl::to_empty,
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key.startsWith(u"streamer_"_q);
+		}) | rpl::to_empty);
+}
+
 [[nodiscard]] QString PeerIdText(not_null<PeerData*> peer) {
 	auto raw = QString::number(peer->id.value & PeerId::kChatTypeMask);
-	if (peer->isSelf()) {
+	if (Caelestia::Streamer::DemoMode()) {
+		raw = peer->isSelf()
+			? Caelestia::Streamer::MaskId(raw)
+			: QString::number(700000000ULL
+				+ ((peer->id.value & PeerId::kChatTypeMask) % 299999999ULL));
+	} else if (peer->isSelf()) {
 		raw = Caelestia::Streamer::MaskId(raw);
+	} else if (!Caelestia::Streamer::IsPeerShownException(peer)) {
+		if (Caelestia::Streamer::Id() != Caelestia::Streamer::IdMode::Shown) {
+			raw = Caelestia::Streamer::MaskId(raw);
+		} else if (Caelestia::Streamer::HideNameOf(peer)
+			|| Caelestia::Streamer::ForPeer(peer).name) {
+			raw = QString(raw.size(), QChar(0x2022));
+		}
 	}
 	if (Caelestia::Int(u"show_id_dc"_q) != 2) {
 		return raw;
@@ -452,10 +473,11 @@ void SetupAboutPeerIdDrag(
 	if (!ShowPeerIdBelowAbout.value()) {
 		return;
 	}
-	const auto id = QString::number(peer->id.value & PeerId::kChatTypeMask);
-	AboutValue(
-		peer
+	rpl::combine(
+		AboutValue(peer),
+		rpl::single(rpl::empty) | rpl::then(StreamerChanges())
 	) | rpl::on_next([=] {
+		const auto id = PeerIdText(peer);
 		label->setLink(
 			kPeerIdLinkIndex,
 			std::make_shared<DraggableUrlClickHandler>(
@@ -1935,7 +1957,17 @@ BlockPart DetailsFiller::makeInfo() {
 			const auto hook = [=](Ui::FlatLabel::ContextMenuRequest request) {
 				if (request.selection.empty()) {
 					const auto callback = [=] {
-						CopyPhoneToClipboard(PhoneOrHiddenValue(user));
+						if (user->isSelf()
+							&& (Caelestia::Streamer::DemoMode()
+								|| (Caelestia::SelfPhoneMode()
+									!= Caelestia::PhoneMode::Shown))) {
+							CopyPhoneToClipboard(
+								PhoneWithSpoilerValue(
+									user,
+									PhoneOrHiddenValue(user)));
+						} else {
+							CopyPhoneToClipboard(PhoneOrHiddenValue(user));
+						}
 					};
 					request.menu->addAction(
 						tr::lng_profile_copy_phone(tr::now),
@@ -1960,13 +1992,18 @@ BlockPart DetailsFiller::makeInfo() {
 		setupAboutContextMenu(about.text, AboutWithAdvancedValue(user));
 		SetupAboutPeerIdDrag(about.text, user);
 
+		const auto hideUsernameExtras = [=] {
+			return Caelestia::Streamer::DemoMode()
+				|| (user->isSelf() && Caelestia::Streamer::MaskUsername())
+				|| (!user->isSelf()
+					&& (Caelestia::Streamer::HideNameOf(user)
+						|| Caelestia::Streamer::ForPeer(user).name));
+		};
 		const auto usernameLine = addInfoOneLine(
-			(user->isSelf() && Caelestia::Streamer::MaskUsername())
-				? (tr::lng_info_username_label(tr::marked) | rpl::type_erased)
-				: UsernamesSubtext(_peer, tr::lng_info_username_label()),
+			UsernamesSubtext(_peer, tr::lng_info_username_label()),
 			UsernameValue(user, true) | rpl::map([=](TextWithEntities u) {
-				return u.text.isEmpty()
-					? TextWithEntities()
+				return (u.text.isEmpty() || hideUsernameExtras())
+					? u
 					: tr::link(u, UsernameUrl(user, u.text.mid(1)));
 			}),
 			QString(),
@@ -1984,7 +2021,8 @@ BlockPart DetailsFiller::makeInfo() {
 			true
 		) | rpl::on_next([=, label = usernameLine.text](
 				const TextWithEntities &u) {
-			if (u.text.isEmpty()) {
+			if (u.text.isEmpty() || hideUsernameExtras()) {
+				label->setLink(1, nullptr);
 				return;
 			}
 			const auto username = u.text.mid(1);
@@ -2000,6 +2038,12 @@ BlockPart DetailsFiller::makeInfo() {
 		qrButton->setAccessibleName(tr::lng_group_invite_context_qr(tr::now));
 		const auto rightSkip = style::ConvertScale(24);
 		const auto showQr = [=, show = controller->uiShow()] {
+			if (hideUsernameExtras()
+				|| (user->isSelf()
+					&& (Caelestia::Streamer::SelfPhone()
+						!= Caelestia::Streamer::PhoneMode::Shown))) {
+				return false;
+			}
 			Ui::DefaultShowFillPeerQrBoxCallback(show, user);
 			return false;
 		};
@@ -2015,12 +2059,19 @@ BlockPart DetailsFiller::makeInfo() {
 			UsernameValue(user, true) | rpl::on_next([=](
 					const TextWithEntities &username) {
 				const auto hasUsername = !username.text.isEmpty();
-				phoneQr->setVisible(!hasUsername);
-				qrButton->setVisible(hasUsername);
+				const auto hideExtras = hideUsernameExtras();
+				const auto hidePhoneQr = hideExtras
+					|| (Caelestia::Streamer::SelfPhone()
+						!= Caelestia::Streamer::PhoneMode::Shown);
+				phoneQr->setVisible(!hasUsername && !hidePhoneQr);
+				qrButton->setVisible(hasUsername && !hideExtras);
 			}, qrButton->lifetime());
 		} else {
-			UsernamesValue(_peer) | rpl::on_next([=](const auto &u) {
-				qrButton->setVisible(!u.empty());
+			rpl::combine(
+				UsernamesValue(_peer),
+				rpl::single(rpl::empty) | rpl::then(StreamerChanges())
+			) | rpl::on_next([=](const auto &u, const auto &) {
+				qrButton->setVisible(!u.empty() && !hideUsernameExtras());
 			}, qrButton->lifetime());
 		}
 		fitLabelToButton(qrButton, usernameLine.text, rightSkip);
@@ -2064,18 +2115,27 @@ BlockPart DetailsFiller::makeInfo() {
 		const auto addToLink = topicRootId
 			? ('/' + QString::number(topicRootId.bare))
 			: QString();
+		const auto hideLinkExtras = [peer = _peer] {
+			return Caelestia::Streamer::DemoMode()
+				|| Caelestia::Streamer::HideNameOf(peer)
+				|| Caelestia::Streamer::ForPeer(peer).name;
+		};
 		auto linkText = LinkValue(
 			_peer,
 			true,
 			topicRootId
 		) | rpl::map([=](const LinkWithUrl &link) {
 			const auto text = link.text;
-			return text.isEmpty()
-				? TextWithEntities()
+			if (text.isEmpty()) {
+				return TextWithEntities();
+			}
+			const auto shown = (text.startsWith(u"https://"_q)
+				? text.mid(u"https://"_q.size())
+				: text) + addToLink;
+			return (link.url.isEmpty() || hideLinkExtras())
+				? TextWithEntities{ shown }
 				: tr::link(
-					(text.startsWith(u"https://"_q)
-						? text.mid(u"https://"_q.size())
-						: text) + addToLink,
+					shown,
 					(addToLink.isEmpty() ? link.url : (text + addToLink)));
 		});
 		const auto linkLine = addInfoOneLine(
@@ -2098,7 +2158,10 @@ BlockPart DetailsFiller::makeInfo() {
 			true,
 			topicRootId
 		) | rpl::on_next([=, label = linkLine.text](const LinkWithUrl &link) {
-			if (link.text.isEmpty()) {
+			if (link.text.isEmpty()
+				|| link.url.isEmpty()
+				|| hideLinkExtras()) {
+				label->setLink(1, nullptr);
 				return;
 			}
 			label->setLink(1, std::make_shared<DraggableUrlClickHandler>(
@@ -2111,14 +2174,20 @@ BlockPart DetailsFiller::makeInfo() {
 				st::infoProfileLabeledButtonQr);
 			qr->resize(style::ConvertScale(40), style::ConvertScale(40));
 			qr->setAccessibleName(tr::lng_group_invite_context_qr(tr::now));
-			UsernamesValue(_peer) | rpl::on_next([=](const auto &u) {
-				qr->setVisible(!u.empty());
+			rpl::combine(
+				UsernamesValue(_peer),
+				rpl::single(rpl::empty) | rpl::then(StreamerChanges())
+			) | rpl::on_next([=](const auto &u, const auto &) {
+				qr->setVisible(!u.empty() && !hideLinkExtras());
 			}, qr->lifetime());
 			const auto rightSkip = style::ConvertScale(24);
 			fitLabelToButton(qr, linkLine.text, rightSkip);
 			fitLabelToButton(qr, linkLine.subtext, rightSkip);
 			const auto peer = _peer;
 			qr->setClickedCallback([=, show = controller->uiShow()] {
+				if (hideLinkExtras()) {
+					return false;
+				}
 				Ui::DefaultShowFillPeerQrBoxCallback(show, peer);
 				return false;
 			});
@@ -2151,13 +2220,20 @@ BlockPart DetailsFiller::makeInfo() {
 	}
 	if (!_topic && Caelestia::Int(u"show_id_dc"_q)) {
 		const auto peer = _peer;
-		const auto id = PeerIdText(peer);
+		auto idValue = rpl::single(rpl::empty) | rpl::then(
+			StreamerChanges()
+		) | rpl::map([=] {
+			return TextWithEntities{ PeerIdText(peer) };
+		});
 		const auto line = addInfoOneLine(
 			rpl::single(PeerDcText(peer)),
-			rpl::single(TextWithEntities{ id }),
-			id);
+			std::move(idValue),
+			PeerIdText(peer));
+		StreamerChanges() | rpl::on_next([=, label = line.text] {
+			label->setContextCopyText(PeerIdText(peer));
+		}, line.text->lifetime());
 		const auto copy = [=] {
-			QGuiApplication::clipboard()->setText(id);
+			QGuiApplication::clipboard()->setText(PeerIdText(peer));
 			controller->showToast(tr::lng_text_copied(tr::now));
 		};
 		if (const auto user = peer->asUser()) {
@@ -2185,27 +2261,38 @@ BlockPart DetailsFiller::makeInfo() {
 	}
 	if (!_topic && !_sublist) {
 		const auto peer = _peer;
-		const auto tgLoc = [](const QString &ru, const QString &en) {
-			const auto &lang = Lang::GetInstance();
-			const auto isRu = lang.id().startsWith(u"ru"_q)
-				|| lang.baseId().startsWith(u"ru"_q);
-			return isRu ? ru : en;
+		const auto hideNote = [=] {
+			return Caelestia::Streamer::DemoMode()
+				|| Caelestia::Streamer::HideTextOf(peer)
+				|| Caelestia::Streamer::HideNameOf(peer)
+				|| Caelestia::Streamer::ForPeer(peer).text
+				|| Caelestia::Streamer::ForPeer(peer).name
+				|| (peer->isSelf() && Caelestia::Streamer::HideProfile());
 		};
-		auto noteValue = Caelestia::Config::Instance().stringChanges(
-			u"peer_notes_json"_q
-		) | rpl::map([=] {
+		auto noteValue = rpl::combine(
+			Caelestia::Config::Instance().stringChanges(u"peer_notes_json"_q),
+			rpl::single(rpl::empty) | rpl::then(StreamerChanges())
+		) | rpl::map([=](const QString &, const auto &) {
+			if (hideNote()) {
+				return TextWithEntities();
+			}
 			const auto note = Caelestia::PeerNote(peer->id.value);
 			return TextWithEntities{
 				note.isEmpty()
-					? tgLoc(u"Добавить заметку"_q, u"Add note"_q)
+					? Caelestia::Loc(u"Добавить заметку"_q, u"Add note"_q)
 					: note
 			};
 		});
 		const auto noteLine = addInfoOneLine(
-			rpl::single(tgLoc(u"Локальная заметка"_q, u"Local note"_q)),
+			rpl::single(Caelestia::Loc(
+				u"Локальная заметка"_q,
+				u"Local note"_q)),
 			std::move(noteValue),
 			QString());
 		const auto openNote = [=] {
+			if (hideNote()) {
+				return;
+			}
 			Caelestia::ShowPeerNoteBox(controller, peer);
 		};
 		for (const auto label : { noteLine.text, noteLine.subtext }) {

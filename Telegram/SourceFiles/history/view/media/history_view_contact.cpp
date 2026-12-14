@@ -70,9 +70,12 @@ ClickHandlerPtr SendMessageClickHandler(not_null<PeerData*> peer) {
 		}
 	});
 	if (const auto user = peer->asUser()) {
+		const auto formatted = Ui::FormatPhone(user->phone());
 		clickHandlerPtr->setDragText(user->phone().isEmpty()
 			? peer->name()
-			: Ui::FormatPhone(user->phone()));
+			: user->isSelf()
+			? Caelestia::SelfPhoneText(formatted)
+			: formatted);
 	}
 	return clickHandlerPtr;
 }
@@ -104,7 +107,16 @@ ClickHandlerPtr AddContactClickHandler(not_null<HistoryItem*> item) {
 		}
 	});
 	if (const auto contact = sharedContact()) {
-		clickHandlerPtr->setDragText(Ui::FormatPhone(contact->phoneNumber));
+		const auto self = session->user();
+		const auto own = (contact->userId
+				&& (peerFromUser(contact->userId) == self->id))
+			|| (!contact->phoneNumber.isEmpty()
+				&& (QString(contact->phoneNumber).remove(
+					QRegularExpression(u"\\D"_q)) == self->phone()));
+		const auto formatted = Ui::FormatPhone(contact->phoneNumber);
+		clickHandlerPtr->setDragText(own
+			? Caelestia::SelfPhoneText(formatted)
+			: formatted);
 	}
 	return clickHandlerPtr;
 }
@@ -220,9 +232,10 @@ Contact::Contact(
 		Ui::WebpageTextTitleOptions());
 
 	const auto self = parent->history()->session().user();
-	const auto own = !data.phoneNumber.isEmpty()
-		&& (QString(data.phoneNumber).remove(QRegularExpression(u"\\D"_q))
-			== self->phone());
+	const auto own = (data.userId && (peerFromUser(data.userId) == self->id))
+		|| (!data.phoneNumber.isEmpty()
+			&& (QString(data.phoneNumber).remove(QRegularExpression(u"\\D"_q))
+				== self->phone()));
 	_phoneLine.setText(
 		st::webPageDescriptionStyle,
 		(own

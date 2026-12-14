@@ -96,6 +96,15 @@ void StripExternalLinks(
 		text.entities.end());
 }
 
+[[nodiscard]] rpl::producer<> StreamerChanges() {
+	return rpl::merge(
+		Caelestia::Streamer::ActiveValue() | rpl::skip(1) | rpl::to_empty,
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key.startsWith(u"streamer_"_q);
+		}) | rpl::to_empty);
+}
+
 } // namespace
 
 rpl::producer<QString> NameValue(not_null<PeerData*> peer) {
@@ -134,12 +143,18 @@ rpl::producer<TextWithEntities> PhoneValue(not_null<UserData*> user) {
 		Countries::Instance().updated(),
 		user->session().changes().peerFlagsValue(
 			user,
-			UpdateFlag::PhoneNumber) | rpl::to_empty
+			UpdateFlag::PhoneNumber) | rpl::to_empty,
+		StreamerChanges()
 	) | rpl::map([=] {
 		if (user->isSelf()) {
+			if (Caelestia::Streamer::DemoMode()) {
+				return tr::marked(u"+1 202 555 0147"_q);
+			}
 			switch (Caelestia::SelfPhoneMode()) {
 			case Caelestia::PhoneMode::Unknown:
-				return tr::marked(u"Скрытый номер"_q);
+				return tr::marked(Caelestia::Loc(
+					u"Скрытый номер"_q,
+					u"Hidden number"_q));
 			case Caelestia::PhoneMode::Spoiler:
 				return Ui::Text::Wrapped(
 					tr::marked(Ui::FormatPhone(user->phone())),
@@ -188,15 +203,22 @@ rpl::producer<TextWithEntities> PhoneWithSpoilerValue(
 		std::move(phone),
 		user->session().settings().phoneNumberHiddenValue(),
 		Caelestia::Config::Instance().boolChanges(u"hide_phone"_q),
-		Caelestia::Config::Instance().intChanges(u"hide_phone_mode"_q)
+		Caelestia::Config::Instance().intChanges(u"hide_phone_mode"_q),
+		rpl::single(rpl::empty) | rpl::then(StreamerChanges())
 	) | rpl::map([](
 			const TextWithEntities &phone,
 			bool hidden,
 			bool,
-			int) {
+			int,
+			const auto &) {
+		if (Caelestia::Streamer::DemoMode()) {
+			return tr::marked(u"+1 202 555 0147"_q);
+		}
 		const auto mode = Caelestia::SelfPhoneMode();
 		if (mode == Caelestia::PhoneMode::Unknown) {
-			return tr::marked(u"Скрытый номер"_q);
+			return tr::marked(Caelestia::Loc(
+				u"Скрытый номер"_q,
+				u"Hidden number"_q));
 		}
 		return (hidden || mode == Caelestia::PhoneMode::Spoiler)
 			? Ui::Text::Wrapped(phone, EntityType::Spoiler)
@@ -214,16 +236,32 @@ void CopyPhoneToClipboard(rpl::producer<TextWithEntities> phone) {
 rpl::producer<TextWithEntities> UsernameValue(
 		not_null<PeerData*> peer,
 		bool primary) {
-	return (primary
+	auto source = primary
 		? PlainPrimaryUsernameValue(peer)
-		: (PlainUsernameValue(peer) | rpl::type_erased)
-	) | rpl::map([=](QString &&username) {
+		: (PlainUsernameValue(peer) | rpl::type_erased);
+	return rpl::combine(
+		std::move(source),
+		rpl::single(rpl::empty) | rpl::then(StreamerChanges())
+	) | rpl::map([=](QString &&username, const auto &) {
 		if (username.isEmpty()) {
 			return tr::marked();
+		} else if (Caelestia::Streamer::DemoMode()) {
+			return tr::marked(peer->isSelf()
+				? u"@caelestia_demo"_q
+				: (u"@demo_"_q + QString::number(
+					1000 + ((peer->id.value & PeerId::kChatTypeMask) % 9000))));
 		} else if (peer->isSelf() && Caelestia::Streamer::MaskUsername()) {
+			if (Caelestia::Streamer::Username()
+				== Caelestia::Streamer::UsernameMode::Hidden) {
+				return TextWithEntities();
+			}
 			return Ui::Text::Wrapped(
 				tr::marked('@' + username),
 				EntityType::Spoiler);
+		} else if (!peer->isSelf()
+			&& (Caelestia::Streamer::HideNameOf(peer)
+				|| Caelestia::Streamer::ForPeer(peer).name)) {
+			return TextWithEntities();
 		}
 		return tr::marked('@' + username);
 	});
@@ -255,17 +293,31 @@ rpl::producer<std::vector<TextWithEntities>> UsernamesValue(
 			return tr::link(u, UsernameUrl(peer, u));
 		}) | ranges::to_vector;
 	};
-	auto value = rpl::merge(
-		peer->session().changes().peerFlagsValue(peer, UpdateFlag::Username),
-		peer->session().changes().peerFlagsValue(peer, UpdateFlag::Usernames)
+	auto value = rpl::combine(
+		rpl::merge(
+			peer->session().changes().peerFlagsValue(peer, UpdateFlag::Username),
+			peer->session().changes().peerFlagsValue(peer, UpdateFlag::Usernames)
+		),
+		rpl::single(rpl::empty) | rpl::then(StreamerChanges())
 	);
+	const auto masked = [=] {
+		return Caelestia::Streamer::DemoMode()
+			|| (peer->isSelf() && Caelestia::Streamer::MaskUsername())
+			|| (!peer->isSelf()
+				&& (Caelestia::Streamer::HideNameOf(peer)
+					|| Caelestia::Streamer::ForPeer(peer).name));
+	};
 	if (const auto user = peer->asUser()) {
-		return std::move(value) | rpl::map([=] {
-			return map(user->usernames());
+		return std::move(value) | rpl::map([=](const auto &, const auto &) {
+			return masked()
+				? std::vector<TextWithEntities>()
+				: map(user->usernames());
 		});
 	} else if (const auto channel = peer->asChannel()) {
-		return std::move(value) | rpl::map([=] {
-			return map(channel->usernames());
+		return std::move(value) | rpl::map([=](const auto &, const auto &) {
+			return masked()
+				? std::vector<TextWithEntities>()
+				: map(channel->usernames());
 		});
 	} else {
 		return rpl::single(std::vector<TextWithEntities>());
@@ -318,13 +370,27 @@ rpl::producer<LinkWithUrl> LinkValue(
 		not_null<PeerData*> peer,
 		bool primary,
 		MsgId rootId) {
-	return (primary
+	auto source = primary
 		? PlainPrimaryUsernameValue(peer)
-		: PlainUsernameValue(peer) | rpl::type_erased
-	) | rpl::map([=](QString &&username) {
+		: PlainUsernameValue(peer) | rpl::type_erased;
+	return rpl::combine(
+		std::move(source),
+		rpl::single(rpl::empty) | rpl::then(StreamerChanges())
+	) | rpl::map([=](QString &&username, const auto &) {
+		if (!peer->isSelf()
+			&& !Caelestia::Streamer::DemoMode()
+			&& (Caelestia::Streamer::HideNameOf(peer)
+				|| Caelestia::Streamer::ForPeer(peer).name)) {
+			return LinkWithUrl{};
+		}
 		if (username.isEmpty()) {
 			if (const auto topic
 				= rootId ? peer->forumTopicFor(rootId) : nullptr) {
+				if (Caelestia::Streamer::DemoMode()) {
+					return LinkWithUrl{
+						.text = u"t.me/caelestia_demo"_q,
+					};
+				}
 				const auto link = TopicLink(topic, false);
 				return LinkWithUrl{
 					.text = link,
@@ -333,20 +399,16 @@ rpl::producer<LinkWithUrl> LinkValue(
 			} else {
 				return LinkWithUrl{};
 			}
+		} else if (Caelestia::Streamer::DemoMode()) {
+			return LinkWithUrl{
+				.text = u"t.me/caelestia_demo"_q,
+			};
 		} else {
 			return LinkWithUrl{
 				.text = peer->session().createInternalLinkFull(username),
 				.url = UsernameUrl(peer, username, true),
 			};
 		}
-		return LinkWithUrl{
-			.text = (username.isEmpty()
-				? QString()
-				: peer->session().createInternalLinkFull(username)),
-			.url = (username.isEmpty()
-				? QString()
-				: UsernameUrl(peer, username, true)),
-		};
 	});
 }
 

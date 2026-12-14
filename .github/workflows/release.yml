@@ -1,0 +1,164 @@
+name: Release Linux
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag/version override (e.g. v7.4.7.3)'
+        required: false
+        type: string
+      publish:
+        description: 'Create/update GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Resolve version and API configuration
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: |
+          BASE_VER="$(awk '/^AppVersionStr[[:space:]]/ {print $2; exit}' Telegram/build/version)"
+          PATCH_REV="$(sed -n 's/.*kCaelestiaPatchRevision[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' Telegram/SourceFiles/caelestia/caelestia_tools.cpp | head -n1)"
+          VERSION="$BASE_VER"
+          if [ -n "${PATCH_REV:-}" ] && [ "$PATCH_REV" -gt 0 ]; then
+            VERSION="${VERSION}.${PATCH_REV}"
+          fi
+          if [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v${VERSION}"
+          fi
+          [[ "$TAG" == v* ]] || TAG="v${TAG}"
+          VERSION="${TAG#v}"
+
+          SHOULD_PUBLISH="false"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ "${INPUT_PUBLISH}" = "true" ]; then
+            SHOULD_PUBLISH="true"
+          fi
+
+          if [ -z "$API_ID" ] || [ -z "$API_HASH" ]; then
+            if [ "$SHOULD_PUBLISH" = "true" ]; then
+              echo "Error: TDESKTOP_API_ID and TDESKTOP_API_HASH repository secrets must be set for release builds." >&2
+              exit 1
+            fi
+            echo "api_test=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "api_test=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-linux-${{ hashFiles('Telegram/build/version', 'Telegram/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-linux-${{ hashFiles('Telegram/build/version', 'Telegram/CMakeLists.txt') }}-
+            ccache-linux-
+
+      - name: Build portable Linux binary in centos_env
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+          API_TEST: ${{ steps.meta.outputs.api_test }}
+        run: |
+          mkdir -p "${{ runner.temp }}/ccache" "${{ runner.temp }}/cargo"
+          API_ARGS="-DTDESKTOP_API_TEST=ON"
+          if [ "$API_TEST" = "false" ]; then
+            API_ARGS="-DTDESKTOP_API_TEST=OFF -DTDESKTOP_API_ID=${API_ID} -DTDESKTOP_API_HASH=${API_HASH}"
+          fi
+          docker run --rm \
+            -u "$(id -u):$(id -g)" \
+            -v "${GITHUB_WORKSPACE}:/usr/src/tdesktop" \
+            -v "${{ runner.temp }}/ccache:/tmp/ccache" \
+            -v "${{ runner.temp }}/cargo:/tmp/cargo" \
+            -e HOME=/tmp \
+            -e CARGO_HOME=/tmp/cargo \
+            -e CCACHE_DISABLE=false \
+            -e CCACHE_DIR=/tmp/ccache \
+            -e CCACHE_BASEDIR=/usr/src/tdesktop \
+            -e CCACHE_MAXSIZE=4G \
+            -e API_ARGS="$API_ARGS" \
+            ghcr.io/telegramdesktop/tdesktop/centos_env:latest \
+            bash -lc '
+              set -euo pipefail
+              cd /usr/src/tdesktop
+              git config --global --add safe.directory /usr/src/tdesktop || true
+              ./Telegram/configure.sh -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_ENABLE_LTO=OFF $API_ARGS
+              cmake --build out --config Release --target Telegram -j"$(nproc)"
+            '
+
+      - name: Download appimagetool
+        run: |
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+            -o "${{ runner.temp }}/appimagetool"
+          chmod +x "${{ runner.temp }}/appimagetool"
+
+      - name: Package .tar.xz, .tar.zst, .AppImage, and SHA256SUMS
+        run: |
+          BUILT_BIN=""
+          for candidate in out/Release/caelestia-gram out/caelestia-gram; do
+            if [ -x "$candidate" ]; then
+              BUILT_BIN="$candidate"
+              break
+            fi
+          done
+          [ -n "$BUILT_BIN" ] || { echo "Error: built binary not found in out/" >&2; exit 1; }
+          APPIMAGETOOL="${{ runner.temp }}/appimagetool" \
+            ./scripts/release.sh "${{ steps.meta.outputs.version }}" --binary "$BUILT_BIN" --require-appimage
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CaelestiaGram-${{ steps.meta.outputs.tag }}-linux-x86_64
+          path: |
+            dist/*.tar.xz
+            dist/*.tar.zst
+            dist/*.AppImage
+            dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          shopt -s nullglob
+          ASSETS=(dist/*.tar.xz dist/*.tar.zst dist/*.AppImage dist/SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "CaelestiaGram ${TAG}" \
+              --generate-notes
+          fi

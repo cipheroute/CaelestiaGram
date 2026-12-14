@@ -504,7 +504,7 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 				return !f.id();
 			});
 			const auto reorderAll = session->user()->isPremium();
-			const auto maxLimit = (reorderAll ? 1 : 0)
+			const auto maxLimit = (hasAll && reorderAll ? 1 : 0)
 				+ Data::PremiumLimits(session).dialogFiltersCurrent();
 			const auto premiumFrom = (reorderAll || !hasAll ? 0 : 1)
 				+ maxLimit;
@@ -522,7 +522,7 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 				}
 				state->reorder->addPinnedInterval(
 					premiumFrom,
-					std::max(1, int(list.size()) - maxLimit));
+					std::max(1, int(list.size()) - premiumFrom));
 			}
 		}
 		if (trackActiveFilterAndUnreadAndReorder) {

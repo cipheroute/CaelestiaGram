@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/unixtime.h"
 #include "boxes/add_contact_box.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_streamer.h"
 #include "caelestia/caelestia_theme.h"
 #include "calls/calls_instance.h"
 #include "chat_helpers/emoji_interactions.h"
@@ -264,6 +265,17 @@ TopBarWidget::TopBarWidget(
 			&& (_activeChat.key.peer() == update.peer)) {
 			this->update();
 		}
+	}, lifetime());
+
+	rpl::merge(
+		Caelestia::Streamer::ActiveValue() | rpl::skip(1) | rpl::to_empty,
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key.startsWith(u"streamer_"_q);
+		}) | rpl::to_empty
+	) | rpl::on_next([=] {
+		_titleNameVersion = 0;
+		update();
 	}, lifetime());
 
 	rpl::combine(
@@ -556,11 +568,14 @@ void TopBarWidget::paintEvent(QPaintEvent *e) {
 	const auto slidingTop = std::max(selectedButtonsTop, searchFieldTop);
 
 	const auto floating = Caelestia::ThemeManager::Instance().floatingPanels();
+	const auto roundedTop = floating
+		&& parentWidget()
+		&& (parentWidget()->y() > 0);
 	const auto box = QRectF(0, 0, width(), st::topBarHeight);
 	const auto r = std::min(
 		float64(style::ConvertScale(28)),
 		std::min(box.width() / 2., box.height()));
-	if (floating && r > 0.) {
+	if (roundedTop && r > 0.) {
 		auto hq = PainterHighQualityEnabler(p);
 		const auto d = r * 2.;
 		auto path = QPainterPath();
@@ -663,11 +678,23 @@ void TopBarWidget::paintTopBar(Painter &p) {
 	const auto namePeer = titleNamePeer();
 	if (topic && _activeChat.section == Section::Replies) {
 		p.setPen(st::dialogsNameFg);
-		topic->chatListNameText().drawElided(
-			p,
-			nameleft,
-			nametop,
-			namewidth);
+		if (peer && Caelestia::Streamer::HideNameOf(peer)) {
+			p.setFont(st::semiboldFont);
+			const auto masked = Caelestia::Streamer::DemoMode()
+				? Caelestia::Streamer::DemoName(peer)
+				: Caelestia::Streamer::PlaceholderName();
+			p.drawTextLeft(
+				nameleft,
+				nametop,
+				width(),
+				st::semiboldFont->elided(masked, namewidth));
+		} else {
+			topic->chatListNameText().drawElided(
+				p,
+				nameleft,
+				nametop,
+				namewidth);
+		}
 
 		p.setFont(st::dialogsTextFont);
 		if (!paintConnectingState(p, nameleft, statustop, width())

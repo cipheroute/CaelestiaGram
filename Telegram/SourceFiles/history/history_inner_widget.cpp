@@ -551,7 +551,19 @@ HistoryInner::HistoryInner(
 
 	controller->adaptive().chatWideValue(
 	) | rpl::on_next([=](bool wide) {
+		const auto changed = _chatWideInitialized && (_isChatWide != wide);
 		_isChatWide = wide;
+		if (!_chatWideInitialized) {
+			_chatWideInitialized = true;
+		} else if (changed) {
+			const auto from = _chatWideAnimation.value(wide ? 0. : 1.);
+			_chatWideAnimation.start(
+				[=] { update(); },
+				from,
+				wide ? 1. : 0.,
+				st::slideDuration,
+				anim::easeOutCubic);
+		}
 		if (_overlayHost) {
 			_overlayHost->hide();
 		}
@@ -1452,6 +1464,10 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 	auto context = preparePaintContext(clip);
 	context.gestureHorizontal = _gestureHorizontal;
 	context.highlightPathCache = &_highlightPathCache;
+	const auto chatWideProgress = _chatWideAnimation.animating()
+		? _chatWideAnimation.value(_isChatWide ? 1. : 0.)
+		: -1.;
+	context.chatWideProgress = chatWideProgress;
 	_pathGradient->startFrame(
 		0,
 		width(),
@@ -1749,6 +1765,19 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 		// paint the userpic if it intersects the painted rect
 		if (userpicTop + st::msgPhotoSize > clip.top()) {
 			const auto item = view->data();
+			const auto userpicFade = (chatWideProgress >= 0.)
+				&& (_peer->isUser() || view->hasOutLayout());
+			const auto savedOpacity = p.opacity();
+			const auto userpicShift = userpicFade
+				? int(base::SafeRound(
+					-st::msgPhotoSkip * (1. - chatWideProgress) * 0.4))
+				: 0;
+			if (userpicFade) {
+				p.setOpacity(savedOpacity * chatWideProgress);
+				if (userpicShift) {
+					p.translate(userpicShift, 0);
+				}
+			}
 			const auto shift = context.gestureHorizontal.visualTranslationFor(
 				item->id.bare);
 			if (shift) {
@@ -1817,6 +1846,12 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 			if (shift) {
 				p.translate(-shift, 0);
 			}
+			if (userpicFade) {
+				if (userpicShift) {
+					p.translate(-userpicShift, 0);
+				}
+				p.setOpacity(savedOpacity);
+			}
 		}
 		return true;
 	});
@@ -1825,6 +1860,20 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 		+ st::msgServiceFont->height
 		+ st::msgServicePadding.top();
 	auto scrollDateOpacity = _scrollDateOpacity.value(_scrollDateShown ? 1. : 0.);
+	const auto dateShift = (chatWideProgress >= 0.)
+		? [&] {
+			const auto wideMax = std::min(
+				_contentWidth,
+				HistoryView::WideChatWidth());
+			const auto delta = (_contentWidth - wideMax) / 2;
+			return _isChatWide
+				? int(base::SafeRound(delta * (1. - chatWideProgress)))
+				: int(base::SafeRound(-delta * chatWideProgress));
+		}()
+		: 0;
+	if (dateShift) {
+		p.translate(dateShift, 0);
+	}
 	enumerateDates([&](not_null<Element*> view, int itemtop, int dateTop) {
 		// stop the enumeration if the date is above the painted rect
 		if (dateTop + dateHeight <= clip.top()) {
@@ -1859,8 +1908,14 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 		}
 		return true;
 	});
+	if (dateShift) {
+		p.translate(-dateShift, 0);
+	}
 	p.setOpacity(1.);
 
+	if (dateShift) {
+		p.translate(dateShift, 0);
+	}
 	enumerateForumThreadBars([&](not_null<Element*> view, int itemtop, int barTop) {
 		// stop the enumeration if the bar is above the painted rect
 		if (barTop + dateHeight <= clip.top()) {
@@ -1892,6 +1947,9 @@ void HistoryInner::paintEvent(QPaintEvent *e) {
 		}
 		return true;
 	});
+	if (dateShift) {
+		p.translate(-dateShift, 0);
+	}
 
 	_replyButtonManager->paint(p, context);
 	_reactionsManager->paint(p, context);

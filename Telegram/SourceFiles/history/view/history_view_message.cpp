@@ -1952,6 +1952,16 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 		}
 	}
 
+	const auto wideShift = (context.chatWideProgress >= 0.)
+		? countWideShift(g, context.chatWideProgress)
+		: 0;
+	if (wideShift) {
+		p.translate(wideShift, 0);
+	}
+	const auto shiftedContext = wideShift
+		? context.translated(-wideShift, 0)
+		: context;
+
 	const auto roll = media ? media->bubbleRoll() : Media::BubbleRoll();
 	if (roll) {
 		p.save();
@@ -1971,10 +1981,10 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 		g.setHeight(g.height() - reactionsHeight);
 		const auto reactionsPosition = QPoint(reactionsLeft + g.left(), g.top() + g.height() + st::mediaInBubbleSkip);
 		p.translate(reactionsPosition);
-		prepareCustomEmojiPaint(p, context, *_reactions);
-		_reactions->paint(p, context, g.width(), context.clip.translated(-reactionsPosition));
-		if (context.reactionInfo) {
-			context.reactionInfo->position = reactionsPosition;
+		prepareCustomEmojiPaint(p, shiftedContext, *_reactions);
+		_reactions->paint(p, shiftedContext, g.width(), shiftedContext.clip.translated(-reactionsPosition));
+		if (shiftedContext.reactionInfo) {
+			shiftedContext.reactionInfo->position = reactionsPosition;
 		}
 		p.translate(-reactionsPosition);
 	}
@@ -1988,17 +1998,17 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 		p.translate(keyboardPosition);
 		keyboard->paint(
 			p,
-			context.st,
+			shiftedContext.st,
 			messageRounding,
 			g.width(),
-			context.clip.translated(-keyboardPosition),
-			context.paused);
+			shiftedContext.clip.translated(-keyboardPosition),
+			shiftedContext.paused);
 		p.translate(-keyboardPosition);
 	}
 
-	if (context.highlightPathCache) {
-		context.highlightInterpolateTo = g;
-		context.highlightPathCache->clear();
+	if (shiftedContext.highlightPathCache) {
+		shiftedContext.highlightInterpolateTo = g;
+		shiftedContext.highlightPathCache->clear();
 	}
 	if (bubble) {
 		const auto from = displayFromName() ? displayFrom() : nullptr;
@@ -2006,13 +2016,13 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			fromNameUpdated(g.width());
 		}
 		const auto simple = Ui::SimpleBubble{
-			.st = context.st,
+			.st = shiftedContext.st,
 			.geometry = g,
-			.pattern = context.bubblesPattern,
-			.patternViewport = context.viewport,
+			.pattern = shiftedContext.bubblesPattern,
+			.patternViewport = shiftedContext.viewport,
 			.outerWidth = width(),
-			.selected = context.selected(),
-			.outbg = context.outbg,
+			.selected = shiftedContext.selected(),
+			.outbg = shiftedContext.outbg,
 			.rounding = countBubbleRounding(messageRounding),
 		};
 		const auto rich = const_cast<Message*>(this)->richpage();
@@ -2054,7 +2064,7 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 		}
 
 		auto inner = g;
-		paintCommentsButton(p, inner, context);
+		paintCommentsButton(p, inner, shiftedContext);
 
 		auto trect = inner.marginsRemoved(st::msgPadding);
 
@@ -2072,10 +2082,10 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			trect.setHeight(trect.height() - reactionsHeight);
 			const auto reactionsPosition = QPoint(trect.left(), trect.top() + trect.height() + reactionsTop);
 			p.translate(reactionsPosition);
-			prepareCustomEmojiPaint(p, context, *_reactions);
-			_reactions->paint(p, context, g.width(), context.clip.translated(-reactionsPosition));
-			if (context.reactionInfo) {
-				context.reactionInfo->position = reactionsPosition;
+			prepareCustomEmojiPaint(p, shiftedContext, *_reactions);
+			_reactions->paint(p, shiftedContext, g.width(), shiftedContext.clip.translated(-reactionsPosition));
+			if (shiftedContext.reactionInfo) {
+				shiftedContext.reactionInfo->position = reactionsPosition;
 			}
 			p.translate(-reactionsPosition);
 		}
@@ -2091,7 +2101,7 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 				_viewButton->countRect(belowInfo
 					? inner
 					: inner - heightMargins),
-				context);
+				shiftedContext);
 			if (belowInfo) {
 				inner.setHeight(inner.height() - _viewButton->height());
 			}
@@ -2109,13 +2119,13 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 		if (mediaOnTop) {
 			trect.setY(trect.y() - st::msgPadding.top());
 		} else {
-			paintFromName(p, trect, context);
-			paintEphemeralBadge(p, trect, context);
-			paintTopicButton(p, trect, context);
-			paintForwardedInfo(p, trect, context);
-			paintViaBotIdInfo(p, trect, context);
-			paintReplyInfo(p, trect, context);
-			paintSummaryHeaderInfo(p, trect, context);
+			paintFromName(p, trect, shiftedContext);
+			paintEphemeralBadge(p, trect, shiftedContext);
+			paintTopicButton(p, trect, shiftedContext);
+			paintForwardedInfo(p, trect, shiftedContext);
+			paintViaBotIdInfo(p, trect, shiftedContext);
+			paintReplyInfo(p, trect, shiftedContext);
+			paintSummaryHeaderInfo(p, trect, shiftedContext);
 		}
 		if (entry) {
 			trect.setHeight(trect.height() - entry->height());
@@ -2127,18 +2137,18 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			trect.setHeight(trect.height()
 				- (_bottomInfo.height() - st::msgDateFont->height));
 		}
-		auto textSelection = context.selection;
-		auto highlightRange = context.highlight.range;
+		auto textSelection = shiftedContext.selection;
+		auto highlightRange = shiftedContext.highlight.range;
 		const auto mediaHeight = mediaDisplayed ? media->height() : 0;
 		const auto paintMedia = [&](int top) {
 			if (!mediaDisplayed) {
 				return;
 			}
 			const auto mediaSelection = _invertMedia
-				? context.selection
-				: skipTextSelection(context.selection);
-			const auto maybeMediaHighlight = context.highlightPathCache
-				&& context.highlightPathCache->isEmpty();
+				? shiftedContext.selection
+				: skipTextSelection(shiftedContext.selection);
+			const auto maybeMediaHighlight = shiftedContext.highlightPathCache
+				&& shiftedContext.highlightPathCache->isEmpty();
 			auto mediaPosition = QPoint(inner.left(), top);
 			_lastMediaPosition = mediaPosition;
 			p.translate(mediaPosition);
@@ -2158,20 +2168,20 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 				p.setPen(QColor(255, 255, 255, 165));
 				p.drawText(r, Qt::AlignCenter, u"CaelestiaGram · Media"_q);
 			} else {
-				media->draw(p, context.translated(
+				media->draw(p, shiftedContext.translated(
 					-mediaPosition
 				).withSelection(mediaSelection));
 			}
-			if (context.reactionInfo && !displayInfo && !_reactions) {
+			if (shiftedContext.reactionInfo && !displayInfo && !_reactions) {
 				const auto add = QPoint(0, mediaHeight);
-				context.reactionInfo->position = mediaPosition + add;
-				if (context.reactionInfo->effectPaint) {
-					context.reactionInfo->effectOffset -= add;
+				shiftedContext.reactionInfo->position = mediaPosition + add;
+				if (shiftedContext.reactionInfo->effectPaint) {
+					shiftedContext.reactionInfo->effectOffset -= add;
 				}
 			}
 			if (maybeMediaHighlight
-				&& !context.highlightPathCache->isEmpty()) {
-				context.highlightPathCache->translate(mediaPosition);
+				&& !shiftedContext.highlightPathCache->isEmpty()) {
+				shiftedContext.highlightPathCache->translate(mediaPosition);
 			}
 			p.translate(-mediaPosition);
 		};
@@ -2186,17 +2196,17 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			textSelection = media->skipSelection(textSelection);
 			highlightRange = media->skipSelection(highlightRange);
 		}
-		const auto drawText = context.skipDrawingParts
+		const auto drawText = shiftedContext.skipDrawingParts
 			!= PaintContext::SkipDrawingParts::Content;
 		const auto drawOnlyText = drawText
-			&& (context.skipDrawingParts
+			&& (shiftedContext.skipDrawingParts
 				!= PaintContext::SkipDrawingParts::None);
 		if (drawOnlyText) {
 			p.save();
 			p.setClipping(false);
 		}
 		if (drawText) {
-			auto copy = context;
+			auto copy = shiftedContext;
 			copy.selection = textSelection;
 			copy.highlight.range = highlightRange;
 			paintText(p, trect, copy);
@@ -2206,11 +2216,11 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 		}
 		if (mediaDisplayed && !_invertMedia) {
 			paintMedia(trect.y() + trect.height() - mediaHeight);
-			if (context.reactionInfo && !displayInfo && !_reactions) {
-				context.reactionInfo->position
+			if (shiftedContext.reactionInfo && !displayInfo && !_reactions) {
+				shiftedContext.reactionInfo->position
 					= QPoint(inner.left(), trect.y() + trect.height());
-				if (context.reactionInfo->effectPaint) {
-					context.reactionInfo->effectOffset -= QPoint(0, mediaHeight);
+				if (shiftedContext.reactionInfo->effectPaint) {
+					shiftedContext.reactionInfo->effectOffset -= QPoint(0, mediaHeight);
 				}
 			}
 		}
@@ -2218,8 +2228,8 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			auto checkLeft = inner.left();
 			auto checkTop = trect.y() + trect.height() + st::mediaInBubbleSkip;
 			p.translate(checkLeft, checkTop);
-			auto checkContext = context.translated(checkLeft, -checkTop);
-			checkContext.selection = skipTextSelection(context.selection);
+			auto checkContext = shiftedContext.translated(checkLeft, -checkTop);
+			checkContext.selection = skipTextSelection(shiftedContext.selection);
 			if (mediaDisplayed) {
 				checkContext.selection = media->skipSelection(
 					checkContext.selection);
@@ -2231,8 +2241,8 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			auto entryLeft = inner.left();
 			auto entryTop = trect.y() + trect.height();
 			p.translate(entryLeft, entryTop);
-			auto entryContext = context.translated(-entryLeft, -entryTop);
-			entryContext.selection = skipTextSelection(context.selection);
+			auto entryContext = shiftedContext.translated(-entryLeft, -entryTop);
+			entryContext.selection = skipTextSelection(shiftedContext.selection);
 			if (mediaDisplayed) {
 				entryContext.selection = media->skipSelection(
 					entryContext.selection);
@@ -2241,29 +2251,29 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			p.translate(-entryLeft, -entryTop);
 		}
 		if (displayInfo) {
-			const auto bottomSelected = context.selected()
+			const auto bottomSelected = shiftedContext.selected()
 				|| (!mediaSelectionIntervals.empty()
 					&& (mediaSelectionIntervals.back().top
 						+ mediaSelectionIntervals.back().height
 						>= inner.y() + inner.height()));
 			drawInfo(
 				p,
-				context.withSelection(
+				shiftedContext.withSelection(
 					bottomSelected ? FullSelection : TextSelection()),
 				inner.left() + inner.width(),
 				inner.top() + inner.height(),
 				2 * inner.left() + inner.width(),
 				InfoDisplayType::Default);
-			if (context.reactionInfo && !_reactions) {
+			if (shiftedContext.reactionInfo && !_reactions) {
 				const auto add = QPoint(0, inner.top() + inner.height());
-				context.reactionInfo->position = add;
-				if (context.reactionInfo->effectPaint) {
-					context.reactionInfo->effectOffset -= add;
+				shiftedContext.reactionInfo->position = add;
+				if (shiftedContext.reactionInfo->effectPaint) {
+					shiftedContext.reactionInfo->effectOffset -= add;
 				}
 			}
 			if (_comments) {
 				const auto o = p.opacity();
-				p.setOpacity(0.3);
+				p.setOpacity(o * 0.3);
 				p.fillRect(g.left(), g.top() + g.height() - st::historyCommentsButtonHeight - st::lineWidth, g.width(), st::lineWidth, stm->msgDateFg);
 				p.setOpacity(o);
 			}
@@ -2290,11 +2300,11 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			if (size) {
 				const auto o = p.opacity();
 				if (selectionModeResult.progress > 0) {
-					p.setOpacity(1. - selectionModeResult.progress);
+					p.setOpacity(o * (1. - selectionModeResult.progress));
 				}
 				drawRightAction(
 					p,
-					context,
+					shiftedContext,
 					fastShareLeft,
 					fastShareTop,
 					width());
@@ -2307,14 +2317,14 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 					p,
 					fastShareLeft,
 					fastShareTop,
-					!context.outbg,
-					context,
+					!shiftedContext.outbg,
+					shiftedContext,
 					g);
 			}
 		}
 
 		if (media) {
-			media->paintBubbleFireworks(p, g, context.now);
+			media->paintBubbleFireworks(p, g, shiftedContext.now);
 		}
 	} else if (media && media->isDisplayed()) {
 		_lastMediaPosition = g.topLeft();
@@ -2335,15 +2345,15 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			p.setPen(QColor(255, 255, 255, 165));
 			p.drawText(r, Qt::AlignCenter, u"CaelestiaGram · Media"_q);
 		} else {
-			media->draw(p, context.translated(
+			media->draw(p, shiftedContext.translated(
 				-g.topLeft()
-			).withSelection(skipTextSelection(context.selection)));
+			).withSelection(skipTextSelection(shiftedContext.selection)));
 		}
-		if (context.reactionInfo && !_reactions) {
+		if (shiftedContext.reactionInfo && !_reactions) {
 			const auto add = QPoint(0, g.height());
-			context.reactionInfo->position = g.topLeft() + add;
-			if (context.reactionInfo->effectPaint) {
-				context.reactionInfo->effectOffset -= add;
+			shiftedContext.reactionInfo->position = g.topLeft() + add;
+			if (shiftedContext.reactionInfo->effectPaint) {
+				shiftedContext.reactionInfo->effectOffset -= add;
 			}
 		}
 		p.translate(-g.topLeft());
@@ -2351,17 +2361,17 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 
 	p.restoreTextPalette();
 
-	if (context.highlightPathCache
-		&& !context.highlightPathCache->isEmpty()) {
+	if (shiftedContext.highlightPathCache
+		&& !shiftedContext.highlightPathCache->isEmpty()) {
 		const auto alpha = int(0.25
-			* context.highlight.collapsion
-			* context.highlight.opacity
+			* shiftedContext.highlight.collapsion
+			* shiftedContext.highlight.opacity
 			* 255);
 		if (alpha > 0) {
-			context.highlightPathCache->setFillRule(Qt::WindingFill);
-			auto color = context.messageStyle()->textPalette.linkFg->c;
+			shiftedContext.highlightPathCache->setFillRule(Qt::WindingFill);
+			auto color = shiftedContext.messageStyle()->textPalette.linkFg->c;
 			color.setAlpha(alpha);
-			p.fillPath(*context.highlightPathCache, color);
+			p.fillPath(*shiftedContext.highlightPathCache, color);
 		}
 	}
 
@@ -2374,6 +2384,12 @@ void Message::draw(Painter &p, const PaintContext &context) const {
 			if (reply->isNameUpdated(this, replyData)) {
 				const_cast<Message*>(this)->setPendingResize();
 			}
+		}
+	}
+	if (wideShift) {
+		p.translate(-wideShift, 0);
+		if (context.reactionInfo && context.reactionInfo->effectPaint) {
+			context.reactionInfo->effectOffset += QPoint(wideShift, 0);
 		}
 	}
 	if (gestureShift) {
@@ -2464,7 +2480,8 @@ void Message::paintCommentsButton(
 	auto width = g.width();
 
 	if (_comments->ripple) {
-		p.setOpacity(st::historyPollRippleOpacity);
+		const auto o = p.opacity();
+		p.setOpacity(o * st::historyPollRippleOpacity);
 		const auto colorOverride = &stm->msgWaveformInactive->c;
 		_comments->ripple->paint(
 			p,
@@ -2475,7 +2492,7 @@ void Message::paintCommentsButton(
 		if (_comments->ripple->empty()) {
 			_comments->ripple.reset();
 		}
-		p.setOpacity(1.);
+		p.setOpacity(o);
 	}
 
 	left += st::historyCommentsSkipLeft;
@@ -3062,7 +3079,7 @@ void Message::paintForwardedInfo(
 					p.save();
 					p.translate(x + icon.width() / 2, y + icon.height() / 2);
 					p.scale(shown, shown);
-					p.setOpacity(shown);
+					p.setOpacity(p.opacity() * shown);
 					icon.paint(p, -icon.width() / 2, -icon.height() / 2, width());
 					p.restore();
 				}
@@ -4032,6 +4049,10 @@ void Message::unloadHeavyPart() {
 }
 
 bool Message::hasFromPhoto() const {
+	return hasFromPhoto(delegate()->elementChatMode());
+}
+
+bool Message::hasFromPhoto(ElementChatMode mode) const {
 	if (isHidden()) {
 		return false;
 	}
@@ -4044,7 +4065,7 @@ bool Message::hasFromPhoto() const {
 		}
 		return true;
 	case Context::Monoforum:
-		return (delegate()->elementChatMode() == ElementChatMode::Wide);
+		return (mode == ElementChatMode::Wide);
 	case Context::History:
 	case Context::ChatPreview:
 	case Context::TTLViewer:
@@ -4069,7 +4090,6 @@ bool Message::hasFromPhoto() const {
 				return channel->signatureProfiles();
 			}
 		}
-		const auto mode = delegate()->elementChatMode();
 		if (mode != ElementChatMode::Default) {
 			return (mode == ElementChatMode::Wide);
 		} else if (item->history()->peer->isVerifyCodes()) {
@@ -6697,7 +6717,6 @@ QRect Message::countGeometry() const {
 	const auto media = this->media();
 	const auto mediaDisplayed = media && media->isDisplayed();
 	const auto mediaWidth = mediaDisplayed ? media->width() : width();
-	const auto outbg = hasOutLayout();
 	const auto useMoreSpace = (delegate()->elementChatMode()
 		== ElementChatMode::Narrow);
 	const auto wideSkip = useMoreSpace
@@ -6706,10 +6725,8 @@ QRect Message::countGeometry() const {
 	const auto availableWidth = width()
 		- st::msgMargin.left()
 		- (centeredView ? st::msgMargin.left() : wideSkip);
-	auto contentLeft = hasRightLayout() ? wideSkip : st::msgMargin.left();
 	auto contentWidth = availableWidth;
 	if (hasFromPhoto()) {
-		contentLeft += st::msgPhotoSkip;
 		if (const auto size = rightActionSize()) {
 			contentWidth -= size->width() + (st::msgPhotoSkip - st::historyFastShareSize);
 		}
@@ -6740,8 +6757,39 @@ QRect Message::countGeometry() const {
 			accumulate_min(contentWidth, shrunk);
 		}
 	}
+	const auto contentLeft = countContentLeft(
+		delegate()->elementChatMode(),
+		contentWidth);
+
+	const auto contentTop = marginTop();
+	return QRect(
+		contentLeft,
+		contentTop,
+		contentWidth,
+		height() - contentTop - marginBottom());
+}
+
+int Message::countContentLeft(
+		ElementChatMode mode,
+		int contentWidth) const {
+	const auto item = data();
+	const auto centeredView = item->isFakeAboutView()
+		|| isCommentsRootView();
+	const auto outbg = hasOutLayout();
+	const auto useMoreSpace = (mode == ElementChatMode::Narrow);
+	const auto wideSkip = useMoreSpace
+		? st::msgMargin.left()
+		: st::msgMargin.right();
+	const auto availableWidth = width()
+		- st::msgMargin.left()
+		- (centeredView ? st::msgMargin.left() : wideSkip);
+	const auto hasRight = outbg && (mode != ElementChatMode::Wide);
+	auto contentLeft = hasRight ? wideSkip : st::msgMargin.left();
+	if (hasFromPhoto(mode)) {
+		contentLeft += st::msgPhotoSkip;
+	}
 	if (contentWidth < availableWidth
-		&& delegate()->elementChatMode() != ElementChatMode::Wide) {
+		&& mode != ElementChatMode::Wide) {
 		if (outbg) {
 			contentLeft += availableWidth - contentWidth;
 		} else if (centeredView) {
@@ -6752,13 +6800,19 @@ QRect Message::countGeometry() const {
 			((st::msgMaxWidth + 2 * st::msgPhotoSkip) - contentWidth) / 2,
 			0);
 	}
+	return contentLeft;
+}
 
-	const auto contentTop = marginTop();
-	return QRect(
-		contentLeft,
-		contentTop,
-		contentWidth,
-		height() - contentTop - marginBottom());
+int Message::countWideShift(const QRect &geometry, float64 progress) const {
+	const auto currentMode = delegate()->elementChatMode();
+	const auto normalLeft = (currentMode != ElementChatMode::Wide)
+		? geometry.left()
+		: countContentLeft(ElementChatMode::Default, geometry.width());
+	const auto wideLeft = (currentMode == ElementChatMode::Wide)
+		? geometry.left()
+		: countContentLeft(ElementChatMode::Wide, geometry.width());
+	const auto targetLeft = anim::interpolate(normalLeft, wideLeft, progress);
+	return targetLeft - geometry.left();
 }
 
 bool Message::isCaelestiaWidePost() const {

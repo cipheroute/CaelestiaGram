@@ -37,6 +37,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 #include "styles/style_window.h"
 
+#include <QtGui/QAction>
+
 namespace Window {
 
 [[nodiscard]] not_null<Ui::FlatLabel*> AddVersionLabel(
@@ -261,8 +263,16 @@ not_null<Ui::SettingsButton*> AddMyChannelsBox(
 
 	using Menu = base::unique_qptr<Ui::PopupMenu>;
 	const auto menu = button->lifetime().make_state<Menu>();
+	const auto openMyChannels = [=] {
+		controller->uiShow()->showBox(Box(myChannelsBox));
+	};
+	const auto extraAction = Ui::CreateChild<QAction>(button.get());
+	extraAction->setObjectName(u"caelestia_context_extra"_q);
+	extraAction->setProperty("caelestia_is_groups", chats);
+	QObject::connect(extraAction, &QAction::triggered, button, openMyChannels);
 	button->addClickHandler([=](Qt::MouseButton which) {
-		if (which != Qt::RightButton) {
+		if (which != Qt::RightButton
+			|| button->property("caelestia_ctx_installed").toBool()) {
 			return;
 		}
 
@@ -272,7 +282,7 @@ not_null<Ui::SettingsButton*> AddMyChannelsBox(
 		(*menu)->addAction(
 			(chats ? tr::lng_menu_my_groups : tr::lng_menu_my_channels)(
 				tr::now),
-			[=] { controller->uiShow()->showBox(Box(myChannelsBox)); },
+			openMyChannels,
 			chats ? &st::menuIconGroups : &st::menuIconChannel);
 		(*menu)->popup(QCursor::pos());
 	});

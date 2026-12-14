@@ -4822,8 +4822,9 @@ void HistoryItem::setText(TextWithEntities textWithEntities) {
 		Caelestia::FilterZalgo(textWithEntities);
 	}
 	if (Caelestia::Bool(u"e2ee_enabled"_q)
-		&& textWithEntities.text.startsWith(
-			QString::fromUtf8(Caelestia::E2EE::kPrefix))) {
+		&& (textWithEntities.text.startsWith(
+				QString::fromUtf8(Caelestia::E2EE::kPrefix))
+			|| textWithEntities.text.startsWith(u"🔒cg2:"_q))) {
 		if (const auto decrypted = Caelestia::E2EE::Decrypt(
 				history()->peer->id.value,
 				textWithEntities.text)) {

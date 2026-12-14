@@ -699,8 +699,15 @@ void TabbedPanel::showFromSelector() {
 		startShowAnimation();
 		show();
 	}
-	showChildren();
 	showAnimated();
+	const auto showCache = FindShowCache(this);
+	if (!_a_show.animating()
+		&& !_a_opacity.animating()
+		&& !_hiding
+		&& (!showCache || !showCache->active)
+		&& !_showAnimation) {
+		showChildren();
+	}
 }
 
 style::margins TabbedPanel::innerPadding() const {

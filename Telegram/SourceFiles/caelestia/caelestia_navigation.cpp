@@ -9,6 +9,7 @@
 #include "ui/effects/animations.h"
 #include "ui/effects/animation_value.h"
 #include "ui/painter.h"
+#include "ui/ui_utility.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
@@ -23,6 +24,7 @@
 #include "styles/style_window_main_menu.h"
 
 #include <QtCore/QPointer>
+#include <QtGui/QAction>
 #include <QtGui/QMouseEvent>
 #include <QtWidgets/QApplication>
 
@@ -30,17 +32,12 @@ namespace Caelestia::Navigation {
 namespace {
 
 constexpr auto kProperty = "caelestia_menu_id";
+constexpr auto kAnchorProperty = "caelestia_menu_anchor";
 const auto kDivider = u"divider"_q;
 const auto kSettings = u"settings"_q;
 
-[[nodiscard]] bool IsTelegramRussian() {
-	const auto &lang = Lang::GetInstance();
-	return lang.id().startsWith(u"ru"_q)
-		|| lang.baseId().startsWith(u"ru"_q);
-}
-
 [[nodiscard]] QString TgLoc(const QString &ru, const QString &en) {
-	return IsTelegramRussian() ? ru : en;
+	return Caelestia::Loc(ru, en);
 }
 
 struct Item {
@@ -103,7 +100,7 @@ struct Item {
 			if (after >= 0) {
 				result.insert(after + 1, item.id);
 			} else {
-				result.push_back(item.id);
+				result.insert(0, item.id);
 			}
 		}
 		if (result.contains(item.id)) {
@@ -111,6 +108,35 @@ struct Item {
 		}
 	}
 	return result;
+}
+
+[[nodiscard]] QStringList InsertInOrder(
+		QStringList order,
+		const QStringList &hidden,
+		const QString &targetId) {
+	if (order.contains(targetId)
+		|| !FindItem(targetId)
+		|| hidden.contains(targetId)) {
+		return order;
+	}
+	auto previous = QString();
+	for (const auto &item : Items()) {
+		if (item.id == targetId) {
+			const auto after = previous.isEmpty()
+				? -1
+				: order.indexOf(previous);
+			if (after >= 0) {
+				order.insert(after + 1, targetId);
+			} else {
+				order.insert(0, targetId);
+			}
+			break;
+		}
+		if (order.contains(item.id)) {
+			previous = item.id;
+		}
+	}
+	return order;
 }
 
 void Save(const QStringList &order, const QStringList &hidden) {
@@ -158,14 +184,14 @@ void AddDragHandle(not_null<Ui::RpWidget*> button) {
 	return nullptr;
 }
 
-void AttachCleanReorder(
+Fn<void()> AttachCleanReorder(
 		not_null<Ui::VerticalLayout*> layout,
 		Fn<bool(Ui::RpWidget*)> isDraggable,
 		Fn<void()> onReordered,
 		Fn<void(bool)> onDragState = nullptr) {
 	struct ReorderState {
 		struct DropShift {
-			int index = 0;
+			QPointer<Ui::RpWidget> widget;
 			int startShift = 0;
 		};
 
@@ -219,14 +245,20 @@ void AttachCleanReorder(
 	};
 
 	const auto finishDropAnim = [=] {
-		if (!state->dropAnim.animating() && state->dropShifts.empty()) {
-			return;
-		}
+		const auto hadDrop = state->dropAnim.animating()
+			|| !state->dropShifts.empty()
+			|| state->landingAnim.animating()
+			|| state->landingRow != nullptr;
 		state->dropAnim.stop();
+		state->landingAnim.stop();
+		state->landingRow = nullptr;
+		state->dropShifts.clear();
 		for (auto i = 0; i != layout->count(); ++i) {
 			layout->setVerticalShift(i, 0);
 		}
-		state->dropShifts.clear();
+		if (!hadDrop) {
+			return;
+		}
 		Ui::InvalidateButtonAncestorCache();
 		layout->update();
 		for (auto i = 0; i != layout->count(); ++i) {
@@ -309,7 +341,7 @@ void AttachCleanReorder(
 					if (const auto it = oldTops.find(w.get()); it != end(oldTops)) {
 						const auto deltaY = it->second - w->y();
 						if (deltaY != 0) {
-							state->dropShifts.push_back({ i, deltaY });
+							state->dropShifts.push_back({ w.get(), deltaY });
 							layout->setVerticalShift(i, deltaY);
 						}
 					}
@@ -318,17 +350,29 @@ void AttachCleanReorder(
 					state->dropAnim.start(
 						[=] {
 							const auto t = state->dropAnim.value(1.);
+							const auto indexOfWidget = [&](Ui::RpWidget *target) {
+								if (!target) {
+									return -1;
+								}
+								for (auto i = 0; i != layout->count(); ++i) {
+									if (layout->widgetAt(i) == target) {
+										return i;
+									}
+								}
+								return -1;
+							};
 							for (const auto &item : state->dropShifts) {
-								layout->setVerticalShift(
-									item.index,
-									base::SafeRound(float64(item.startShift) * (1. - t)));
+								const auto idx = indexOfWidget(item.widget.data());
+								if (idx >= 0) {
+									layout->setVerticalShift(
+										idx,
+										base::SafeRound(float64(item.startShift) * (1. - t)));
+								}
 							}
 							state->overlay->update();
 							if (!state->dropAnim.animating()) {
-								for (const auto &item : state->dropShifts) {
-									if (item.index >= 0 && item.index < layout->count()) {
-										layout->setVerticalShift(item.index, 0);
-									}
+								for (auto i = 0; i != layout->count(); ++i) {
+									layout->setVerticalShift(i, 0);
 								}
 								state->dropShifts.clear();
 								Ui::InvalidateButtonAncestorCache();
@@ -490,7 +534,10 @@ void AttachCleanReorder(
 				drawRowOutline(rowRect, 0.08 * sourceAlpha, 0.48 * sourceAlpha);
 			}
 		}
-		if (landingAlpha > 0.005 && state->landingRow) {
+		if (landingAlpha > 0.005
+			&& state->landingRow
+			&& state->landingRow->parentWidget() == layout
+			&& state->landingRow->isVisible()) {
 			drawRowOutline(
 				QRectF(state->landingRow->geometry()),
 				0.10 * landingAlpha,
@@ -634,6 +681,13 @@ void AttachCleanReorder(
 		}
 		return base::EventFilterResult::Continue;
 	});
+
+	return [=] {
+		if (state->pressedRow) {
+			finishDrag(false);
+		}
+		finishDropAnim();
+	};
 }
 
 } // namespace
@@ -643,6 +697,7 @@ void ApplyMenuLayout(
 		not_null<QWidget*> holder) {
 	auto tagged = base::flat_map<QString, Ui::RpWidget*>();
 	auto first = -1;
+	auto lastTagged = -1;
 	for (auto i = 0; i != menu->count(); ++i) {
 		const auto widget = menu->widgetAt(i);
 		const auto id = widget->property(kProperty).toString();
@@ -651,23 +706,46 @@ void ApplyMenuLayout(
 			if (first < 0) {
 				first = i;
 			}
+			lastTagged = i;
 		}
 	}
 	if (first < 0) {
 		return;
 	}
+	auto middleUntagged = std::vector<Ui::RpWidget*>();
+	for (auto i = first + 1; i < lastTagged; ++i) {
+		const auto widget = menu->widgetAt(i);
+		if (widget->property(kProperty).toString().isEmpty()) {
+			widget->setProperty(kAnchorProperty, true);
+			middleUntagged.push_back(widget.get());
+		}
+	}
+	const auto refreshMenu = [=] {
+		if (menu->width() > 0) {
+			menu->resizeToWidth(menu->width());
+		}
+		Ui::InvalidateButtonAncestorCache();
+		menu->update();
+		for (auto i = 0; i != menu->count(); ++i) {
+			menu->widgetAt(i)->update();
+		}
+	};
+
 	for (const auto &id : Hidden()) {
 		if (id == kSettings) {
 			continue;
 		}
 		const auto i = tagged.find(id);
 		if (i != end(tagged)) {
-			i->second->hide();
-			i->second->setParent(holder);
+			if (auto detached = menu->detachRow(i->second)) {
+				const auto raw = detached.release();
+				raw->hide();
+				raw->setParent(holder);
+			}
 			tagged.erase(i);
 		}
 	}
-	const auto indexOf = [&](not_null<Ui::RpWidget*> widget) {
+	const auto indexOf = [=](not_null<Ui::RpWidget*> widget) {
 		for (auto i = 0; i != menu->count(); ++i) {
 			if (menu->widgetAt(i) == widget) {
 				return i;
@@ -676,7 +754,29 @@ void ApplyMenuLayout(
 		return -1;
 	};
 	auto position = first;
-	for (const auto &id : Order()) {
+	const auto order = Order();
+	const auto profileFirst = !middleUntagged.empty()
+		&& !order.isEmpty()
+		&& (order.front() == u"profile"_q)
+		&& (tagged.find(u"profile"_q) != end(tagged));
+	auto orderStart = 0;
+	if (profileFirst) {
+		const auto it = tagged.find(u"profile"_q);
+		const auto index = indexOf(it->second);
+		if (index >= 0) {
+			menu->reorderRows(index, position++);
+		}
+		tagged.erase(it);
+		orderStart = 1;
+	}
+	for (const auto anchor : middleUntagged) {
+		const auto index = indexOf(anchor);
+		if (index >= 0) {
+			menu->reorderRows(index, position++);
+		}
+	}
+	for (auto k = orderStart; k != order.size(); ++k) {
+		const auto &id = order[k];
 		if (id == kDivider) {
 			menu->insert(
 				position++,
@@ -694,6 +794,7 @@ void ApplyMenuLayout(
 		}
 		tagged.erase(i);
 	}
+	refreshMenu();
 
 	const auto collectOrder = [=] {
 		auto result = QStringList();
@@ -712,8 +813,101 @@ void ApplyMenuLayout(
 	struct MenuContextState {
 		base::unique_qptr<Ui::PopupMenu> popup;
 		Fn<void(Ui::RpWidget*)> installContextFilter;
+		Fn<void()> finishReorderAnim;
+		QPointer<Ui::RpWidget> transitionGhost;
+		Fn<void()> finishTransition;
 	};
 	const auto ctxState = menu->lifetime().make_state<MenuContextState>();
+	const auto finishActiveTransition = [=] {
+		if (const auto fn = base::take(ctxState->finishTransition)) {
+			fn();
+		}
+	};
+	const auto spawnTransition = [=](
+			int atPos,
+			int rowH,
+			int snapY,
+			bool isButtonRow,
+			QPixmap snap,
+			float64 from,
+			float64 to,
+			crl::time duration,
+			Fn<void(QPointer<Ui::RpWidget>)> onComplete) {
+		finishActiveTransition();
+		const auto clampedPos = std::clamp(atPos, 0, menu->count());
+		const auto menuW = std::max(1, menu->width());
+		const auto ghost = menu->insert(
+			clampedPos,
+			object_ptr<Ui::RpWidget>(menu));
+		ctxState->transitionGhost = ghost;
+		if (isButtonRow) {
+			ghost->setProperty("caelestia_transition_row", true);
+		}
+		ghost->setAttribute(Qt::WA_TransparentForMouseEvents);
+		ghost->setAttribute(Qt::WA_NoSystemBackground);
+		const auto startH = std::max(0, int(base::SafeRound(rowH * from)));
+		ghost->resize(menuW, startH);
+		ghost->show();
+
+		const auto anim = ghost->lifetime().make_state<Ui::Animations::Simple>();
+		const auto weakGhost = QPointer<Ui::RpWidget>(ghost);
+		ghost->paintRequest() | rpl::on_next([=] {
+			if (!weakGhost) {
+				return;
+			}
+			const auto t = std::clamp(anim->value(to), 0., 1.);
+			const auto opacity = (from > to)
+				? std::pow(t, 1.15)
+				: std::clamp(t * 1.15, 0., 1.);
+			if (opacity <= 0.005 || weakGhost->height() <= 0) {
+				return;
+			}
+			const auto scale = 0.94 + 0.06 * t;
+			auto p = Painter(weakGhost);
+			PainterHighQualityEnabler hq(p);
+			p.setClipRect(weakGhost->rect());
+			p.setOpacity(opacity);
+			const auto logicalW = snap.width() / snap.devicePixelRatio();
+			const auto logicalH = snap.height() / snap.devicePixelRatio();
+			const auto targetCenter = QPointF(
+				weakGhost->width() / 2.,
+				weakGhost->height() / 2. + snapY * (1. - t) * 0.5);
+			p.translate(targetCenter);
+			p.scale(scale, scale);
+			p.drawPixmap(
+				QRectF(-logicalW / 2., -logicalH / 2., logicalW, logicalH),
+				snap,
+				QRectF(snap.rect()));
+		}, ghost->lifetime());
+
+		const auto complete = [=] {
+			if (weakGhost) {
+				anim->stop();
+			}
+			onComplete(weakGhost);
+		};
+		ctxState->finishTransition = complete;
+
+		anim->start(
+			[=] {
+				if (!weakGhost) {
+					return;
+				}
+				const auto t = std::clamp(anim->value(to), 0., 1.);
+				const auto h = std::max(0, int(base::SafeRound(rowH * t)));
+				weakGhost->resize(std::max(1, menu->width()), h);
+				weakGhost->update();
+				if (!anim->animating()) {
+					crl::on_main(menu, [=] {
+						finishActiveTransition();
+					});
+				}
+			},
+			from,
+			to,
+			duration,
+			anim::transition(anim::emphasizedDecelerate));
+	};
 	const auto showContextMenu = [=](Ui::RpWidget *target, QPoint globalPos) {
 		const auto id = target ? target->property(kProperty).toString() : QString();
 		const auto hidden = Hidden();
@@ -723,17 +917,41 @@ void ApplyMenuLayout(
 		ctxState->popup = base::make_unique_q<Ui::PopupMenu>(
 			menu,
 			st::popupMenuWithIcons);
+		const auto rowButton = target ? FindRowButton(target) : nullptr;
+		if (const auto extra = rowButton
+				? rowButton->findChild<QAction*>(
+					u"caelestia_context_extra"_q,
+					Qt::FindDirectChildrenOnly)
+				: nullptr) {
+			const auto isGroups = extra->property("caelestia_is_groups").toBool();
+			ctxState->popup->addAction(
+				(isGroups
+					? tr::lng_menu_my_groups
+					: tr::lng_menu_my_channels)(tr::now),
+				[=] { extra->trigger(); },
+				isGroups ? &st::menuIconGroups : &st::menuIconChannel);
+			ctxState->popup->addSeparator();
+		}
 		if (!id.isEmpty() && id != kSettings) {
+			const auto weakTarget = QPointer<Ui::RpWidget>(target);
 			ctxState->popup->addAction(
 				TgLoc(u"Скрыть пункт"_q, u"Hide item"_q),
 				[=] {
+					if (!weakTarget) {
+						return;
+					}
+					const auto currentTarget = weakTarget.data();
+					if (ctxState->finishReorderAnim) {
+						ctxState->finishReorderAnim();
+					}
+					finishActiveTransition();
 					auto order = collectOrder();
 					auto nextHidden = Hidden();
 					if (id == kDivider) {
 						auto ordIdx = 0;
 						for (auto i = 0; i != menu->count(); ++i) {
 							const auto w = menu->widgetAt(i);
-							if (w == target) {
+							if (w == currentTarget) {
 								if (ordIdx < order.size()) {
 									order.removeAt(ordIdx);
 								}
@@ -750,12 +968,47 @@ void ApplyMenuLayout(
 							nextHidden.push_back(id);
 						}
 					}
+					const auto targetIdx = indexOf(currentTarget);
+					const auto rowH = currentTarget->height()
+						+ ((id == kDivider) ? 2 * st::mainMenuSkip : 0);
+					const auto snapY = (id == kDivider) ? st::mainMenuSkip : 0;
+					const auto snap = (!anim::Disabled()
+							&& currentTarget->width() > 0
+							&& currentTarget->height() > 0)
+						? Ui::GrabWidget(currentTarget)
+						: QPixmap();
 					Save(order, nextHidden);
-					target->hide();
-					target->setParent(holder);
-					menu->resizeToWidth(menu->width());
-					Ui::InvalidateButtonAncestorCache();
-					menu->update();
+					if (auto detached = menu->detachRow(currentTarget)) {
+						if (id == kDivider) {
+							detached.destroy();
+						} else {
+							const auto raw = detached.release();
+							raw->hide();
+							raw->setParent(holder);
+						}
+					}
+					if (anim::Disabled()
+						|| targetIdx < 0
+						|| rowH <= 0
+						|| snap.isNull()) {
+						refreshMenu();
+						return;
+					}
+					spawnTransition(
+						targetIdx,
+						rowH,
+						snapY,
+						id != kDivider,
+						snap,
+						1.0,
+						0.0,
+						240,
+						[=](QPointer<Ui::RpWidget> ghost) {
+							if (ghost) {
+								delete ghost.data();
+							}
+							refreshMenu();
+						});
 				},
 				&st::menuIconDelete);
 		}
@@ -767,28 +1020,132 @@ void ApplyMenuLayout(
 				if (const auto item = FindItem(hiddenId)) {
 					ctxState->popup->addAction(
 						TgLoc(u"Показать: "_q, u"Show: "_q)
-							+ ItemTitle(*item, IsTelegramRussian()),
+							+ ItemTitle(*item, IsRussianUi()),
 						[=] {
-							auto order = collectOrder();
+							if (ctxState->finishReorderAnim) {
+								ctxState->finishReorderAnim();
+							}
+							finishActiveTransition();
 							auto nextHidden = Hidden();
 							nextHidden.removeAll(hiddenId);
-							order.push_back(hiddenId);
-							Save(order, nextHidden);
+							const auto nextOrder = InsertInOrder(
+								collectOrder(),
+								nextHidden,
+								hiddenId);
+							Save(nextOrder, nextHidden);
+							const auto slot = nextOrder.indexOf(hiddenId);
+							QPointer<Ui::RpWidget> restoredChild;
+							auto restoredPos = menu->count();
 							for (auto *child : holder->findChildren<Ui::RpWidget*>(
 									QString(),
 									Qt::FindDirectChildrenOnly)) {
 								if (child->property(kProperty).toString() == hiddenId) {
+									auto insertPos = menu->count();
+									if (hiddenId == u"profile"_q && slot == 0) {
+										for (auto i = 0; i != menu->count(); ++i) {
+											const auto w = menu->widgetAt(i);
+											if (!w->property(kProperty).toString().isEmpty()
+												|| w->property(kAnchorProperty).toBool()) {
+												insertPos = i;
+												break;
+											}
+										}
+									} else if (slot >= 0 && slot + 1 < nextOrder.size()) {
+										auto taggedSeen = 0;
+										for (auto i = 0; i != menu->count(); ++i) {
+											const auto w = menu->widgetAt(i);
+											if (!w->isHidden()
+												&& !w->property(kProperty).toString().isEmpty()) {
+												if (taggedSeen == slot) {
+													insertPos = i;
+													break;
+												}
+												++taggedSeen;
+											}
+										}
+									} else {
+										for (auto i = menu->count(); i > 0; --i) {
+											if (!menu->widgetAt(i - 1)->property(kProperty).toString().isEmpty()) {
+												insertPos = i;
+												break;
+											}
+										}
+									}
 									child->show();
-									menu->add(object_ptr<Ui::RpWidget>::fromRaw(child));
+									menu->insert(insertPos, object_ptr<Ui::RpWidget>::fromRaw(child));
+									if (hiddenId == u"wallet"_q) {
+										if (const auto wrap = dynamic_cast<Ui::SlideWrap<Ui::SettingsButton>*>(child)) {
+											wrap->toggle(wrap->toggled(), anim::type::instant);
+										}
+									}
 									if (ctxState->installContextFilter) {
 										ctxState->installContextFilter(child);
 									}
+									restoredChild = child;
+									restoredPos = insertPos;
 									break;
 								}
 							}
-							menu->resizeToWidth(menu->width());
-							Ui::InvalidateButtonAncestorCache();
-							menu->update();
+							refreshMenu();
+							if (!restoredChild
+								|| anim::Disabled()
+								|| restoredChild->isHidden()
+								|| restoredChild->width() <= 0
+								|| restoredChild->height() <= 0) {
+								return;
+							}
+							const auto rowH = restoredChild->height();
+							const auto snap = Ui::GrabWidget(restoredChild);
+							if (snap.isNull()) {
+								return;
+							}
+							if (auto d = menu->detachRow(restoredChild.data())) {
+								const auto raw = d.release();
+								raw->hide();
+								raw->setParent(holder);
+							}
+							spawnTransition(
+								restoredPos,
+								rowH,
+								0,
+								true,
+								snap,
+								0.0,
+								1.0,
+								260,
+								[=](QPointer<Ui::RpWidget> ghost) {
+									auto pos = menu->count();
+									if (ghost) {
+										for (auto i = 0; i != menu->count(); ++i) {
+											if (menu->widgetAt(i) == ghost.data()) {
+												pos = i;
+												break;
+											}
+										}
+										delete ghost.data();
+									}
+									if (restoredChild
+										&& restoredChild->parentWidget() == holder) {
+										restoredChild->show();
+										menu->insert(
+											std::clamp(pos, 0, menu->count()),
+											object_ptr<Ui::RpWidget>::fromRaw(
+												restoredChild.data()));
+										if (hiddenId == u"wallet"_q) {
+											if (const auto wrap = dynamic_cast<Ui::SlideWrap<Ui::SettingsButton>*>(
+													restoredChild.data())) {
+												wrap->toggle(
+													wrap->toggled(),
+													anim::type::instant);
+											}
+										}
+										if (ctxState->installContextFilter) {
+											ctxState->installContextFilter(
+												restoredChild.data());
+										}
+									}
+									refreshMenu();
+								});
 						},
 						item->icon);
 				}
@@ -829,17 +1186,25 @@ void ApplyMenuLayout(
 		ctxState->installContextFilter(menu->widgetAt(i));
 	}
 
-	AttachCleanReorder(
+	ctxState->finishReorderAnim = AttachCleanReorder(
 		menu,
 		[](Ui::RpWidget *w) {
 			return !w->property(kProperty).toString().isEmpty();
 		},
-		[=] { Save(collectOrder(), Hidden()); });
+		[=] { Save(collectOrder(), Hidden()); },
+		[=](bool active) {
+			if (active) {
+				finishActiveTransition();
+			}
+		});
 }
 
 void FillSettings(not_null<Ui::VerticalLayout*> container) {
-	const auto rebuild = std::make_shared<Fn<void()>>();
-	*rebuild = [=] {
+	const auto rebuildState = container->lifetime().make_state<
+		std::shared_ptr<Fn<void()>>
+	>(std::make_shared<Fn<void()>>());
+	const auto weakRebuild = std::weak_ptr<Fn<void()>>(*rebuildState);
+	*(*rebuildState) = [container, weakRebuild] {
 		container->clear();
 		auto order = Order();
 		auto hidden = Hidden();
@@ -896,7 +1261,11 @@ void FillSettings(not_null<Ui::VerticalLayout*> container) {
 					}
 					Save(order, hidden);
 					wrap->setFinishedCallback([=] {
-						crl::on_main(container, [=] { (*rebuild)(); });
+						crl::on_main(container, [=] {
+							if (const auto strong = weakRebuild.lock()) {
+								(*strong)();
+							}
+						});
 					});
 					wrap->toggle(false, anim::type::normal);
 				}
@@ -925,10 +1294,18 @@ void FillSettings(not_null<Ui::VerticalLayout*> container) {
 				&st::windowBgActive,
 			}
 		))->setClickedCallback([=] {
+			if (*busy) {
+				return;
+			}
+			*busy = true;
 			auto order = Order();
 			order.push_back(kDivider);
 			Save(order, Hidden());
-			crl::on_main(container, [=] { (*rebuild)(); });
+			crl::on_main(container, [=] {
+				if (const auto strong = weakRebuild.lock()) {
+					(*strong)();
+				}
+			});
 		});
 		Ui::AddDividerText(
 			container,
@@ -963,10 +1340,14 @@ void FillSettings(not_null<Ui::VerticalLayout*> container) {
 					auto order = Order();
 					auto hidden = Hidden();
 					hidden.removeAll(id);
-					order.push_back(id);
+					order = InsertInOrder(order, hidden, id);
 					Save(order, hidden);
 					wrap->setFinishedCallback([=] {
-						crl::on_main(container, [=] { (*rebuild)(); });
+						crl::on_main(container, [=] {
+							if (const auto strong = weakRebuild.lock()) {
+								(*strong)();
+							}
+						});
 					});
 					wrap->toggle(false, anim::type::normal);
 				});
@@ -978,8 +1359,10 @@ void FillSettings(not_null<Ui::VerticalLayout*> container) {
 					u"Click a hidden item to restore it to the menu."_q)));
 		}
 		container->resizeToWidth(container->width());
+		Ui::InvalidateButtonAncestorCache();
+		container->update();
 	};
-	(*rebuild)();
+	(*(*rebuildState))();
 }
 
 } // namespace Caelestia::Navigation

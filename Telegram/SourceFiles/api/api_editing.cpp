@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/random.h"
 #include "boxes/abstract_box.h" // Ui::show().
+#include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_e2ee.h"
 #include "core/application.h"
 #include "data/business/data_shortcut_messages.h"
 #include "data/components/scheduled_messages.h"
@@ -103,6 +105,34 @@ constexpr auto ErrorWithoutId
 		: item->id;
 }
 
+[[nodiscard]] TextWithEntities EncryptForPeerIfNeeded(
+		not_null<HistoryItem*> item,
+		TextWithEntities textWithEntities,
+		bool encrypt = true) {
+	const auto peer = item->history()->peer;
+	if (!Caelestia::Bool(u"e2ee_enabled"_q)
+		|| !Caelestia::E2EE::HasKey(peer->id.value)) {
+		return textWithEntities;
+	}
+	if (textWithEntities.text.startsWith(u"🔒 "_q)) {
+		textWithEntities.text = textWithEntities.text.mid(u"🔒 "_q.size());
+		textWithEntities.entities.clear();
+	}
+	if (encrypt
+		&& !textWithEntities.text.isEmpty()
+		&& !textWithEntities.text.startsWith(
+			QString::fromUtf8(Caelestia::E2EE::kPrefix))
+		&& !textWithEntities.text.startsWith(u"🔒cg2:"_q)) {
+		if (const auto encrypted = Caelestia::E2EE::Encrypt(
+				peer->id.value,
+				textWithEntities.text)) {
+			textWithEntities.text = *encrypted;
+			textWithEntities.entities.clear();
+		}
+	}
+	return textWithEntities;
+}
+
 template <typename DoneCallback, typename FailCallback>
 mtpRequestId SuggestMessage(
 		not_null<HistoryItem*> item,
@@ -128,10 +158,11 @@ mtpRequestId SuggestMessage(
 			: PeerId()),
 	};
 
+	const auto prepared = EncryptForPeerIfNeeded(item, textWithEntities, false);
 	auto message = MessageToSend(std::move(action));
 	message.textWithTags = TextWithTags{
-		textWithEntities.text,
-		TextUtilities::ConvertEntitiesToTextTags(textWithEntities.entities)
+		prepared.text,
+		TextUtilities::ConvertEntitiesToTextTags(prepared.entities)
 	};
 	message.webPage = webpage;
 	api->sendMessage(std::move(message));
@@ -167,10 +198,11 @@ mtpRequestId SuggestMedia(
 	const auto session = &item->history()->session();
 	const auto api = &session->api();
 
-	const auto text = textWithEntities.text;
+	const auto prepared = EncryptForPeerIfNeeded(item, textWithEntities);
+	const auto &text = prepared.text;
 	const auto sentEntities = EntitiesToMTP(
 		session,
-		textWithEntities.entities,
+		prepared.entities,
 		ConvertOption::SkipLocal);
 
 	const auto updateRecentStickers = inputMedia
@@ -316,10 +348,11 @@ mtpRequestId EditMessage(
 	const auto session = &item->history()->session();
 	const auto api = &session->api();
 
-	const auto text = textWithEntities.text;
+	const auto prepared = EncryptForPeerIfNeeded(item, textWithEntities);
+	const auto &text = prepared.text;
 	const auto sentEntities = EntitiesToMTP(
 		session,
-		textWithEntities.entities,
+		prepared.entities,
 		ConvertOption::SkipLocal);
 	const auto media = item->media();
 

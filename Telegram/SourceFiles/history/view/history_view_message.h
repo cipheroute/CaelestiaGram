@@ -463,6 +463,13 @@ private:
 	-> Iv::Markdown::MarkdownArticleBubbleEdges;
 	[[nodiscard]] bool richPageInfoRow() const;
 	QRect countGeometry() const;
+	[[nodiscard]] bool hasFromPhoto(ElementChatMode mode) const;
+	[[nodiscard]] int countContentLeft(
+		ElementChatMode mode,
+		int contentWidth) const;
+	[[nodiscard]] int countWideShift(
+		const QRect &geometry,
+		float64 progress) const;
 	[[nodiscard]] Ui::BubbleRounding countMessageRounding() const;
 	[[nodiscard]] bool isCaelestiaWidePost() const;
 	[[nodiscard]] Ui::BubbleRounding countBubbleRounding(

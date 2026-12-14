@@ -120,9 +120,13 @@
 
 ### Quick install (prebuilt binary)
 
+Requires `curl`, `tar`, `xz` (or `zstd`), and `sha256sum`:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash
 ```
+
+Cross-distro releases on `x86_64` (`glibc 2.28+`: Ubuntu, Debian, Fedora, Mint, Arch) ship as both a portable `.tar.xz` archive (installed by `install.sh` with a `~/.local/bin/caelestia-gram` wrapper) and a standalone `.AppImage` — both with SHA-256 verified built-in auto-updates. For non-`x86_64` architectures or older base systems, build from source instead.
 
 During installation, the script asks whether to enable **automatic update checks** from GitHub Releases (`[Y/n]`). You can also set it non-interactively or toggle it anytime in **Settings → CaelestiaGram → System, backups & IPC**:
 
@@ -133,7 +137,10 @@ curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scrip
 # Disable automatic update checks (zero background update requests)
 curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --no-autoupdate
 
-# Build and install directly from source
+# Install a specific release tag (leading 'v' is optional, e.g. v7.4.7.3 or 7.4.7.3)
+curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --version v7.4.7.3
+
+# Build and install directly from source (requires toolchain + .deps/ prepared)
 curl -fsSL https://raw.githubusercontent.com/cipheroute/CaelestiaGram/main/scripts/install.sh | bash -s -- --from-source
 
 # Uninstall (keeps your Telegram tdata account folder untouched)
@@ -152,6 +159,18 @@ makepkg -si
 ---
 
 ## Building from Source (Linux)
+
+### Prerequisites & `.deps/`
+
+Before building (either manually with `scripts/build.sh` or via `install.sh --from-source`), make sure you have:
+
+- **Build toolchain:** `git`, `cmake`, `ninja`, `clang`, `clang++`, `mold`, `ccache`, plus Qt6 and Telegram Desktop system development packages.
+- **Prebuilt `.deps/` libraries** (excluded from Git via `.gitignore` and not cloned by `git clone --recursive`):
+  - `.deps/td/install/lib/cmake/tde2e` (`tde2e`)
+  - `.deps/wallet-engine-0.0.7/install` (`wallet_engine`)
+  - `.deps/tg_owt-r500/usr/lib/cmake/tg_owt` (or a system-installed `tg_owt`)
+
+Both `scripts/build.sh` and `install.sh --from-source` verify the toolchain and `.deps/` paths upfront before running CMake.
 
 ### 1. Clone the repository
 

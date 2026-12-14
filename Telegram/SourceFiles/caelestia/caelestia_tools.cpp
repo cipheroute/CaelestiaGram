@@ -28,11 +28,13 @@
 #include "main/main_session.h"
 #include "settings/sections/settings_caelestia.h"
 #include "settings/settings_common.h"
+#include "storage/storage_domain.h"
 #include "ui/layers/generic_box.h"
 #include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/main_window.h"
@@ -57,6 +59,7 @@
 #include <QtCore/QLocale>
 #include <QtCore/QPointer>
 #include <QtCore/QProcess>
+#include <QtCore/QProcessEnvironment>
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
 #include <QtCore/QUrl>
@@ -91,6 +94,42 @@ std::atomic<uint64_t> gIpcWriteSeq{ 0 };
 std::mutex gSnoozeWriteMutex;
 std::atomic<uint64_t> gSnoozeWriteSeq{ 0 };
 std::optional<QJsonArray> gSnoozesCache;
+bool gAutoUpdateTouched = false;
+bool gSyncingFromUpdater = false;
+
+[[nodiscard]] QString UpdaterConfigPath() {
+	auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");
+	if (cfgHome.isEmpty()) {
+		cfgHome = QDir::homePath() + u"/.config"_q;
+	}
+	return cfgHome + u"/caelestiagram/updater.json"_q;
+}
+
+[[nodiscard]] std::optional<bool> ReadUpdaterFileSetting() {
+	QFile f(UpdaterConfigPath());
+	if (!f.open(QIODevice::ReadOnly)) {
+		return std::nullopt;
+	}
+	const auto doc = QJsonDocument::fromJson(f.readAll());
+	if (!doc.isObject() || !doc.object().contains(u"auto_update"_q)) {
+		return std::nullopt;
+	}
+	return doc.object().value(u"auto_update"_q).toBool(false);
+}
+
+void WriteUpdaterFileSetting(bool enabled) {
+	const auto path = UpdaterConfigPath();
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	auto file = QSaveFile(path);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return;
+	}
+	const auto doc = QJsonDocument(QJsonObject{
+		{ u"auto_update"_q, enabled },
+	});
+	file.write(doc.toJson(QJsonDocument::Indented));
+	file.commit();
+}
 
 [[nodiscard]] std::vector<uint64> &VisitedPeers() {
 	static auto peers = std::vector<uint64>();
@@ -330,9 +369,17 @@ void ProcessDueSnoozes() {
 		const auto title = obj.value(u"title"_q).toString();
 		const auto preview = obj.value(u"preview"_q).toString();
 
-		bool notified = false;
-		if (const auto session = Core::App().notifications().findSession(
-				uint64(sessionId))) {
+		const auto decoySuppressed = DecoyModeActive()
+			&& (!peerRaw || IsDecoyHiddenPeer(uint64(peerRaw)));
+		const auto muted = decoySuppressed || Streamer::NotificationsMuted();
+
+		const auto session = Core::App().notifications().findSession(
+			uint64(sessionId));
+		const auto peer = (session && peerRaw)
+			? session->data().peerLoaded(PeerId(uint64(peerRaw)))
+			: nullptr;
+
+		if (!muted && session) {
 			const auto itemId = FullMsgId(
 				PeerId(uint64(peerRaw)),
 				MsgId(msgRaw));
@@ -340,14 +387,38 @@ void ProcessDueSnoozes() {
 				Core::App().notifications().manager().showNotification({
 					.item = item,
 				});
-				notified = true;
 			}
 		}
-		if (!notified || Core::App().activeWindow()) {
+		if (!muted) {
 			if (const auto window = Core::App().activeWindow()) {
-				const auto text = title.isEmpty()
-					? (u"Напоминание: "_q + preview)
-					: (u"Напоминание ("_q + title + u"): "_q + preview);
+				auto safeTitle = title;
+				auto safePreview = preview;
+				if (Streamer::Active()) {
+					const auto hideName = peer
+						? Streamer::HideNameOf(peer)
+						: Streamer::HideName();
+					const auto hideText = peer
+						? Streamer::HideTextOf(peer)
+						: true;
+					if (hideName && !safeTitle.isEmpty()) {
+						safeTitle = Streamer::PlaceholderName();
+					}
+					if (hideText && !safePreview.isEmpty()) {
+						safePreview = QString(12, QChar(0x2022));
+					}
+				}
+				const auto text = safeTitle.isEmpty()
+					? (safePreview.isEmpty()
+						? Loc(
+							u"Напоминание о сообщении"_q,
+							u"Message reminder"_q)
+						: Loc(u"Напоминание: %1"_q, u"Reminder: %1"_q)
+							.arg(safePreview))
+					: (safePreview.isEmpty()
+						? Loc(u"Напоминание (%1)"_q, u"Reminder (%1)"_q)
+							.arg(safeTitle)
+						: Loc(u"Напоминание (%1): %2"_q, u"Reminder (%1): %2"_q)
+							.arg(safeTitle, safePreview));
 				window->showToast(text);
 			}
 		}
@@ -355,6 +426,108 @@ void ProcessDueSnoozes() {
 	if (changed) {
 		SaveSnoozes(remaining);
 	}
+}
+
+void ShowDecoyAccessPrompt(not_null<Window::SessionController*> controller) {
+	if (!DecoyModeActive()) {
+		ShowDecoySettingsBox(controller);
+		return;
+	}
+	if (!controller->session().domain().local().hasLocalPasscode()) {
+		controller->showToast(Loc(
+			u"Настройки Decoy Mode заблокированы в активном режиме приманки"_q,
+			u"Decoy Mode settings are blocked while Decoy Mode is active"_q));
+		return;
+	}
+	const auto weakController = base::make_weak(controller.get());
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(Loc(
+			u"Подтверждение код-пароля"_q,
+			u"Verify local passcode"_q)));
+		const auto holder = box->addRow(
+			object_ptr<Ui::RpWidget>(box),
+			st::boxRowPadding);
+		const auto field = Ui::CreateChild<Ui::PasswordInput>(
+			holder,
+			st::defaultInputField,
+			rpl::single(Loc(
+				u"Основной код-пароль Telegram..."_q,
+				u"Main Telegram passcode..."_q)));
+		holder->resize(holder->width(), field->height());
+		holder->widthValue() | rpl::on_next([=](int w) {
+			field->setGeometry(0, 0, w, field->height());
+		}, holder->lifetime());
+		field->show();
+		const auto errorLabel = box->addRow(
+			object_ptr<Ui::FlatLabel>(
+				box,
+				rpl::single(QString()),
+				st::boxDividerLabel),
+			st::boxRowPadding + QMargins(0, 4, 0, 0));
+		box->setFocusCallback([=] {
+			field->setFocusFast();
+		});
+		const auto weakBox = base::make_weak(box.get());
+		const auto weakField = QPointer<Ui::PasswordInput>(field);
+		const auto weakError = QPointer<Ui::FlatLabel>(errorLabel);
+		const auto submitting = std::make_shared<bool>(false);
+		const auto submit = [=] {
+			if (*submitting || !weakBox || !weakField) {
+				return;
+			}
+			const auto strong = weakController.get();
+			if (!strong) {
+				return;
+			}
+			const auto code = weakField->text();
+			if (code.isEmpty() || VerifyDecoyPasscode(code)) {
+				weakField->showError();
+				if (weakError) {
+					weakError->setText(Loc(
+						u"Неверный основной код-пароль"_q,
+						u"Incorrect main passcode"_q));
+				}
+				return;
+			}
+			*submitting = true;
+			const auto started = strong->session().domain().tryPasscode(
+				code.toUtf8(),
+				[=](bool correct) {
+					*submitting = false;
+					if (!weakBox || !weakField) {
+						return;
+					}
+					if (!correct) {
+						weakField->selectAll();
+						weakField->showError();
+						if (weakError) {
+							weakError->setText(Loc(
+								u"Неверный основной код-пароль"_q,
+								u"Incorrect main passcode"_q));
+						}
+						return;
+					}
+					weakBox->closeBox();
+					if (const auto c = weakController.get()) {
+						ShowDecoySettingsBox(c);
+					}
+				});
+			if (!started) {
+				*submitting = false;
+			}
+		};
+		QObject::connect(
+			field,
+			&Ui::MaskedInputField::submitted,
+			box.get(),
+			[=](Qt::KeyboardModifiers) { submit(); });
+		box->addButton(
+			rpl::single(Loc(u"Подтвердить"_q, u"Confirm"_q)),
+			submit);
+		box->addButton(
+			rpl::single(Loc(u"Отмена"_q, u"Cancel"_q)),
+			[=] { box->closeBox(); });
+	}));
 }
 
 } // namespace
@@ -365,8 +538,13 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 		QString subtitle;
 		Fn<void()> action;
 	};
-	const auto activeHistory = controller->activeChatCurrent().history();
-	const auto activePeer = activeHistory ? activeHistory->peer.get() : nullptr;
+	const auto rawHistory = controller->activeChatCurrent().history();
+	const auto rawPeer = rawHistory ? rawHistory->peer.get() : nullptr;
+	const auto hiddenActive = rawPeer
+		&& DecoyModeActive()
+		&& IsDecoyHiddenPeer(rawPeer->id.value);
+	const auto activeHistory = hiddenActive ? nullptr : rawHistory;
+	const auto activePeer = hiddenActive ? nullptr : rawPeer;
 	const auto commands = std::make_shared<std::vector<Command>>();
 	*commands = {
 		{
@@ -421,7 +599,7 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 		{
 			Loc(u"Пароль-приманка (Decoy Mode)"_q, u"Decoy passcode (Decoy Mode)"_q),
 			Loc(u"Настройка режима приманки"_q, u"Configure decoy mode"_q),
-			[=] { ShowDecoySettingsBox(controller); },
+			[=] { ShowDecoyAccessPrompt(controller); },
 		},
 		{
 			Loc(u"Ключ E2EE текущего чата"_q, u"Current chat E2EE key"_q),
@@ -497,9 +675,9 @@ void ShowCommandPalette(not_null<Window::SessionController*> controller) {
 			Loc(u"К первому сообщению текущего чата"_q, u"Jump to first message"_q),
 			Loc(u"Перейти в начало активного диалога"_q, u"Go to the start of the active chat"_q),
 			[=] {
-				if (const auto history = controller->activeChatCurrent().history()) {
+				if (activePeer) {
 					controller->showPeerHistory(
-						history->peer,
+						activePeer,
 						Window::SectionShow::Way::Forward,
 						MsgId(1));
 				} else {
@@ -610,24 +788,30 @@ void ShowPeerNoteBox(
 		not_null<PeerData*> peer) {
 	const auto peerId = peer->id.value;
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Заметка о чате"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Заметка о чате"_q,
+			u"Chat note"_q)));
 		const auto field = box->addRow(
 			object_ptr<Ui::InputField>(
 				box,
 				st::defaultInputField,
 				Ui::InputField::Mode::MultiLine,
-				rpl::single(u"Введите заметку..."_q),
+				rpl::single(Loc(
+					u"Введите заметку..."_q,
+					u"Enter a note..."_q)),
 				PeerNote(peerId)),
 			st::boxRowPadding);
 		box->setFocusCallback([=] {
 			field->setFocusFast();
 		});
-		box->addButton(rpl::single(u"Сохранить"_q), [=] {
+		box->addButton(rpl::single(Loc(u"Сохранить"_q, u"Save"_q)), [=] {
 			SetPeerNote(peerId, field->getLastText().trimmed());
 			box->closeBox();
 		});
-		box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
-		box->addLeftButton(rpl::single(u"Очистить"_q), [=] {
+		box->addButton(
+			rpl::single(Loc(u"Отмена"_q, u"Cancel"_q)),
+			[=] { box->closeBox(); });
+		box->addLeftButton(rpl::single(Loc(u"Очистить"_q, u"Clear"_q)), [=] {
 			SetPeerNote(peerId, QString());
 			box->closeBox();
 		});
@@ -636,28 +820,34 @@ void ShowPeerNoteBox(
 
 void ShowSnippetsBox(not_null<Window::SessionController*> controller) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Шаблоны ответов"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Шаблоны ответов"_q,
+			u"Reply snippets"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto cmdField = box->addRow(
 			object_ptr<Ui::InputField>(
 				box,
 				st::defaultInputField,
-				rpl::single(u"Команда (например, /hi)"_q)),
+				rpl::single(Loc(
+					u"Команда (например, /hi)"_q,
+					u"Command (e.g. /hi)"_q))),
 			st::boxRowPadding);
 		const auto textField = box->addRow(
 			object_ptr<Ui::InputField>(
 				box,
 				st::defaultInputField,
 				Ui::InputField::Mode::MultiLine,
-				rpl::single(u"Текст шаблона"_q)),
+				rpl::single(Loc(
+					u"Текст шаблона"_q,
+					u"Snippet text"_q))),
 			st::boxRowPadding + QMargins(0, 6, 0, 6));
 
 		const auto list = box->addRow(
 			object_ptr<Ui::VerticalLayout>(box),
 			QMargins());
 
-		const auto rebuild = std::make_shared<Fn<void()>>();
+		const auto rebuild = box->lifetime().make_state<Fn<void()>>();
 		*rebuild = [=] {
 			list->clear();
 			const auto map = SnippetsMap();
@@ -665,7 +855,9 @@ void ShowSnippetsBox(not_null<Window::SessionController*> controller) {
 				list->add(
 					object_ptr<Ui::FlatLabel>(
 						list,
-						rpl::single(u"Список шаблонов пуст"_q),
+						rpl::single(Loc(
+							u"Список шаблонов пуст"_q,
+							u"Snippet list is empty"_q)),
 						st::boxLabel),
 					st::boxRowPadding);
 			} else {
@@ -679,7 +871,7 @@ void ShowSnippetsBox(not_null<Window::SessionController*> controller) {
 							st::settingsButtonNoIcon));
 					Settings::CreateRightLabel(
 						button,
-						rpl::single(u"Удалить"_q),
+						rpl::single(Loc(u"Удалить"_q, u"Delete"_q)),
 						st::settingsButtonNoIcon,
 						rpl::single(key));
 					button->setClickedCallback([=] {
@@ -693,7 +885,7 @@ void ShowSnippetsBox(not_null<Window::SessionController*> controller) {
 			list->resizeToWidth(st::boxWideWidth);
 		};
 
-		box->addLeftButton(rpl::single(u"Добавить"_q), [=] {
+		box->addLeftButton(rpl::single(Loc(u"Добавить"_q, u"Add"_q)), [=] {
 			auto cmd = cmdField->getLastText().trimmed();
 			const auto text = textField->getLastText().trimmed();
 			if (cmd.isEmpty() || text.isEmpty()) {
@@ -711,7 +903,9 @@ void ShowSnippetsBox(not_null<Window::SessionController*> controller) {
 		});
 
 		(*rebuild)();
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -728,9 +922,9 @@ void ShowPeerFilterBox(
 		const auto group = std::make_shared<Ui::RadiobuttonGroup>(
 			Int(modeKey));
 		const std::vector<std::pair<int, QString>> modes = {
-			{ 0, u"Все чаты"_q },
-			{ 1, u"Белый список"_q },
-			{ 2, u"Чёрный список"_q },
+			{ 0, Loc(u"Все чаты"_q, u"All chats"_q) },
+			{ 1, Loc(u"Белый список"_q, u"Whitelist"_q) },
+			{ 2, Loc(u"Чёрный список"_q, u"Blacklist"_q) },
 		};
 		for (const auto &[val, label] : modes) {
 			box->addRow(
@@ -751,6 +945,9 @@ void ShowPeerFilterBox(
 
 		auto peers = std::vector<not_null<PeerData*>>();
 		const auto collect = [&](not_null<PeerData*> peer) {
+			if (DecoyModeActive() && IsDecoyHiddenPeer(peer->id.value)) {
+				return;
+			}
 			if (!peer->name().isEmpty()) {
 				peers.push_back(peer);
 			}
@@ -781,7 +978,9 @@ void ShowPeerFilterBox(
 			}, check->lifetime());
 		}
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -822,7 +1021,9 @@ bool CancelSnooze(
 	if (removed) {
 		SaveSnoozes(filtered);
 		if (const auto window = Core::App().activeWindow()) {
-			window->showToast(u"Напоминание снято"_q);
+			window->showToast(Loc(
+				u"Напоминание снято"_q,
+				u"Reminder cancelled"_q));
 		}
 	}
 	return removed;
@@ -865,7 +1066,9 @@ void ScheduleSnooze(
 		const auto fmt = (dt.date() == today)
 			? dt.toString(u"HH:mm"_q)
 			: dt.toString(u"dd.MM HH:mm"_q);
-		window->showToast(u"Напоминание на %1"_q.arg(fmt));
+		window->showToast(Loc(
+			u"Напоминание на %1"_q,
+			u"Reminder set for %1"_q).arg(fmt));
 	}
 }
 
@@ -875,6 +1078,18 @@ void StartBackgroundTools() {
 		return;
 	}
 	started = true;
+
+	const auto featuresPath = [] {
+		auto base = Config::Instance().workingDir();
+		if (base.isEmpty()) {
+			base = cWorkingDir();
+		}
+		return base + u"tdata/caelestia_features.json"_q;
+	}();
+	const auto featuresInfoAtStart = QFileInfo(featuresPath);
+	const auto featuresMtimeAtStart = featuresInfoAtStart.exists()
+		? featuresInfoAtStart.lastModified()
+		: QDateTime();
 
 	static auto snoozeTimer = base::Timer([] {
 		ProcessDueSnoozes();
@@ -891,8 +1106,13 @@ void StartBackgroundTools() {
 	};
 
 	Config::Instance().changes(
-	) | rpl::on_next([=](const QString &) {
+	) | rpl::on_next([=](const QString &key) {
 		scheduleIpc();
+		if (!gSyncingFromUpdater
+			&& (key == u"auto_update"_q || key.isEmpty())) {
+			gAutoUpdateTouched = true;
+			WriteUpdaterFileSetting(AutoUpdateEnabled());
+		}
 	}, *(new rpl::lifetime()));
 
 	Core::App().unreadBadgeChanges(
@@ -914,28 +1134,28 @@ void StartBackgroundTools() {
 	});
 	cacheCleanupInitTimer.callOnce(kCacheCleanupInitialDelay);
 
-	base::call_delayed(1500, [] {
+	base::call_delayed(1500, [featuresMtimeAtStart] {
 		if (Core::Quitting() || !Core::IsAppLaunched()) {
 			return;
 		}
 		WriteIpcStatus();
 		UpdateSystemDndAsync();
-		if (const auto fileAutoUpdate = []() -> std::optional<bool> {
-				auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");
-				if (cfgHome.isEmpty()) {
-					cfgHome = QDir::homePath() + u"/.config"_q;
-				}
-				QFile f(cfgHome + u"/caelestiagram/updater.json"_q);
-				if (!f.open(QIODevice::ReadOnly)) {
-					return std::nullopt;
-				}
-				const auto doc = QJsonDocument::fromJson(f.readAll());
-				if (!doc.isObject() || !doc.object().contains(u"auto_update"_q)) {
-					return std::nullopt;
-				}
-				return doc.object().value(u"auto_update"_q).toBool(false);
-			}()) {
+		if (gAutoUpdateTouched) {
+			return;
+		}
+		const auto updaterInfo = QFileInfo(UpdaterConfigPath());
+		if (featuresMtimeAtStart.isValid()
+			&& (!updaterInfo.exists()
+				|| featuresMtimeAtStart > updaterInfo.lastModified())) {
+			if (updaterInfo.exists()) {
+				WriteUpdaterFileSetting(AutoUpdateEnabled());
+			}
+			return;
+		}
+		if (const auto fileAutoUpdate = ReadUpdaterFileSetting()) {
+			gSyncingFromUpdater = true;
 			Config::Instance().setBool(u"auto_update"_q, *fileAutoUpdate);
+			gSyncingFromUpdater = false;
 		}
 	});
 
@@ -969,16 +1189,27 @@ void RecordVisitedPeer(uint64 peerId) {
 
 void ShowOpenChatTabsBox(not_null<Window::SessionController*> controller) {
 	const auto session = &controller->session();
-	const auto peers = VisitedPeers();
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Открытые чаты (Вкладки)"_q));
+	auto visiblePeers = std::vector<uint64>();
+	for (const auto rawId : VisitedPeers()) {
+		if (DecoyModeActive() && IsDecoyHiddenPeer(rawId)) {
+			continue;
+		}
+		visiblePeers.push_back(rawId);
+	}
+	controller->show(Box([=, peers = std::move(visiblePeers)](
+			not_null<Ui::GenericBox*> box) {
+		box->setTitle(rpl::single(Loc(
+			u"Открытые чаты (Вкладки)"_q,
+			u"Open chats (Tabs)"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		if (peers.empty()) {
 			box->addRow(
 				object_ptr<Ui::FlatLabel>(
 					box,
-					rpl::single(u"История открытых чатов пуста"_q),
+					rpl::single(Loc(
+						u"История открытых чатов пуста"_q,
+						u"Open chats history is empty"_q)),
 					st::boxLabel),
 				st::boxRowPadding);
 		} else {
@@ -987,7 +1218,12 @@ void ShowOpenChatTabsBox(not_null<Window::SessionController*> controller) {
 				const auto peer = session->data().peerLoaded(peerId);
 				const auto name = peer
 					? peer->name()
-					: (u"Чат #"_q + QString::number(rawId & PeerId::kChatTypeMask));
+					: Streamer::DemoMode()
+					? Loc(u"Демо-чат"_q, u"Demo chat"_q)
+					: (Streamer::Active() && Streamer::HideName())
+					? Streamer::PlaceholderName()
+					: (Loc(u"Чат #"_q, u"Chat #"_q)
+						+ QString::number(rawId & PeerId::kChatTypeMask));
 				const auto button = box->addRow(
 					object_ptr<Ui::SettingsButton>(
 						box,
@@ -996,19 +1232,36 @@ void ShowOpenChatTabsBox(not_null<Window::SessionController*> controller) {
 					QMargins());
 				button->setClickedCallback([=] {
 					box->closeBox();
+					if (DecoyModeActive() && IsDecoyHiddenPeer(rawId)) {
+						return;
+					}
 					controller->showPeerHistory(
 						peerId,
 						Window::SectionShow::Way::ClearStack,
 						ShowAtUnreadMsgId);
 				});
 			}
-			box->addLeftButton(rpl::single(u"Очистить"_q), [=] {
-				VisitedPeers().clear();
+			box->addLeftButton(rpl::single(Loc(u"Очистить"_q, u"Clear"_q)), [=] {
+				auto &visited = VisitedPeers();
+				if (DecoyModeActive()) {
+					visited.erase(
+						std::remove_if(
+							visited.begin(),
+							visited.end(),
+							[](uint64 id) {
+								return !IsDecoyHiddenPeer(id);
+							}),
+						visited.end());
+				} else {
+					visited.clear();
+				}
 				box->closeBox();
 			});
 		}
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -1026,7 +1279,9 @@ void ShowWhisperOutputBox(
 		return;
 	}
 	strong->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Расшифровка (Whisper)"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Расшифровка (Whisper)"_q,
+			u"Transcription (Whisper)"_q)));
 		box->setWidth(st::boxWideWidth);
 		const auto label = box->addRow(
 			object_ptr<Ui::FlatLabel>(
@@ -1034,10 +1289,14 @@ void ShowWhisperOutputBox(
 				rpl::single(result),
 				st::boxLabel));
 		label->setSelectable(true);
-		box->addLeftButton(rpl::single(u"Копировать"_q), [=] {
-			QGuiApplication::clipboard()->setText(result);
-		});
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addLeftButton(
+			rpl::single(Loc(u"Копировать"_q, u"Copy"_q)),
+			[=] {
+				QGuiApplication::clipboard()->setText(result);
+			});
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -1048,10 +1307,15 @@ void StartWhisperCommand(
 		const QString &tempFileToRemove = {}) {
 	const auto process = new QProcess();
 	const auto weak = base::make_weak(controller.get());
+	const auto handled = std::make_shared<bool>(false);
 	QObject::connect(
 		process,
 		&QProcess::finished,
 		[=](int exitCode, QProcess::ExitStatus status) {
+			if (*handled) {
+				return;
+			}
+			*handled = true;
 			const auto out = QString::fromUtf8(
 				process->readAllStandardOutput()).trimmed();
 			const auto err = QString::fromUtf8(
@@ -1061,11 +1325,37 @@ void StartWhisperCommand(
 				QFile::remove(tempFileToRemove);
 			}
 			const auto result = (status == QProcess::NormalExit && exitCode == 0)
-				? (out.isEmpty() ? u"(Пустой результат)"_q : out)
-				: (u"Ошибка расшифровки:\n"_q + (err.isEmpty() ? out : err));
+				? (out.isEmpty()
+					? Loc(u"(Пустой результат)"_q, u"(Empty result)"_q)
+					: out)
+				: (Loc(u"Ошибка расшифровки:\n"_q, u"Transcription failed:\n"_q)
+					+ (err.isEmpty() ? out : err));
 			ShowWhisperOutputBox(weak, result);
 		});
-	controller->showToast(u"Запуск расшифровки Whisper..."_q);
+	QObject::connect(
+		process,
+		&QProcess::errorOccurred,
+		[=](QProcess::ProcessError) {
+			if (*handled) {
+				return;
+			}
+			*handled = true;
+			const auto errStr = process->errorString();
+			process->deleteLater();
+			if (!tempFileToRemove.isEmpty()) {
+				QFile::remove(tempFileToRemove);
+			}
+			if (const auto strong = weak.get()) {
+				strong->showToast(Loc(
+					u"Не удалось запустить Whisper (%1): %2"_q,
+					u"Failed to start Whisper (%1): %2"_q).arg(
+						program,
+						errStr));
+			}
+		});
+	controller->showToast(Loc(
+		u"Запуск расшифровки Whisper..."_q,
+		u"Starting Whisper transcription..."_q));
 	process->start(program, args);
 }
 
@@ -1080,7 +1370,9 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 	};
 
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Модели локального Whisper"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Модели локального Whisper"_q,
+			u"Local Whisper models"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto manager = Ui::CreateChild<QNetworkAccessManager>(box.get());
@@ -1090,7 +1382,9 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 		const auto statusLabel = box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
-				rpl::single(u"Папка моделей: "_q + modelsDir),
+				rpl::single(Loc(
+					u"Папка моделей: "_q,
+					u"Models folder: "_q) + modelsDir),
 				st::boxLabel),
 			st::boxRowPadding + QMargins(0, 4, 0, 8));
 		statusLabel->setSelectable(true);
@@ -1098,9 +1392,11 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 		const auto modelStatusText = [=](const QString &model) {
 			const auto selected = String(u"whisper_model"_q, u"ggml-base.bin"_q);
 			const auto exists = QFileInfo::exists(modelsDir + model);
-			auto state = exists ? u"Скачана"_q : u"Не скачана"_q;
+			auto state = exists
+				? Loc(u"Скачана"_q, u"Downloaded"_q)
+				: Loc(u"Не скачана"_q, u"Not downloaded"_q);
 			if (model == selected) {
-				state += u" • Выбрана"_q;
+				state += Loc(u" • Выбрана"_q, u" • Selected"_q);
 			}
 			return state;
 		};
@@ -1133,7 +1429,9 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 				const auto destPath = modelsDir + model;
 				if (QFileInfo::exists(destPath)) {
 					if (weakStatus) {
-						weakStatus->setText(u"Выбрана модель: "_q + model);
+						weakStatus->setText(
+							Loc(u"Выбрана модель: "_q, u"Selected model: "_q)
+							+ model);
 					}
 					return;
 				}
@@ -1147,8 +1445,9 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 				const auto saveFile = std::make_shared<QSaveFile>(destPath);
 				if (!saveFile->open(QIODevice::WriteOnly)) {
 					if (weakStatus) {
-						weakStatus->setText(
-							u"Ошибка записи файла: "_q + destPath);
+						weakStatus->setText(Loc(
+							u"Ошибка записи файла: "_q,
+							u"Failed to write file: "_q) + destPath);
 					}
 					return;
 				}
@@ -1162,7 +1461,9 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 					QNetworkRequest::NoLessSafeRedirectPolicy);
 
 				if (weakStatus) {
-					weakStatus->setText(u"Загрузка %1: 0%"_q.arg(model));
+					weakStatus->setText(Loc(
+						u"Загрузка %1: 0%"_q,
+						u"Downloading %1: 0%"_q).arg(model));
 				}
 
 				const auto reply = manager->get(request);
@@ -1180,11 +1481,13 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 						}
 						if (total > 0) {
 							const auto pct = int((received * 100) / total);
-							weakStatus->setText(
-								u"Загрузка %1: %2%"_q.arg(model).arg(pct));
+							weakStatus->setText(Loc(
+								u"Загрузка %1: %2%"_q,
+								u"Downloading %1: %2%"_q).arg(model).arg(pct));
 						} else {
-							weakStatus->setText(
-								u"Загрузка %1: %2 МБ"_q
+							weakStatus->setText(Loc(
+								u"Загрузка %1: %2 МБ"_q,
+								u"Downloading %1: %2 MB"_q)
 									.arg(model)
 									.arg(received / (1024 * 1024)));
 						}
@@ -1198,11 +1501,13 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 					}
 					if (weakBox && weakStatus) {
 						if (ok) {
-							weakStatus->setText(
-								u"Модель %1 загружена и выбрана"_q.arg(model));
+							weakStatus->setText(Loc(
+								u"Модель %1 загружена и выбрана"_q,
+								u"Model %1 downloaded and selected"_q).arg(model));
 						} else {
-							weakStatus->setText(
-								u"Ошибка загрузки %1: %2"_q.arg(
+							weakStatus->setText(Loc(
+								u"Ошибка загрузки %1: %2"_q,
+								u"Download failed for %1: %2"_q).arg(
 									model,
 									reply->errorString()));
 						}
@@ -1213,7 +1518,9 @@ void ShowWhisperModelsBox(not_null<Window::SessionController*> controller) {
 			});
 		}
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -1227,7 +1534,9 @@ void RunLocalWhisperTranscribe(
 	}
 	const auto path = document->filepath(true);
 	if (path.isEmpty()) {
-		controller->showToast(u"Сначала загрузите аудиосообщение"_q);
+		controller->showToast(Loc(
+			u"Сначала загрузите аудиосообщение"_q,
+			u"Download the audio message first"_q));
 		return;
 	}
 
@@ -1266,8 +1575,9 @@ void RunLocalWhisperTranscribe(
 		}
 	}
 	if (program.isEmpty()) {
-		controller->showToast(
-			u"Не найден whisper-cli / whisper / faster-whisper"_q);
+		controller->showToast(Loc(
+			u"Не найден whisper-cli / whisper / faster-whisper"_q,
+			u"whisper-cli / whisper / faster-whisper not found"_q));
 		return;
 	}
 
@@ -1279,8 +1589,9 @@ void RunLocalWhisperTranscribe(
 		+ u"tdata/caelestia_whisper/"_q
 		+ modelName;
 	if (isWhisperCli && !QFileInfo::exists(modelPath)) {
-		controller->showToast(
-			u"Модель Whisper не найдена. Скачайте её в «Модели локального Whisper»."_q);
+		controller->showToast(Loc(
+			u"Модель Whisper не найдена. Скачайте её в «Модели локального Whisper»."_q,
+			u"Whisper model not found. Download it in “Local Whisper models”."_q));
 		ShowWhisperModelsBox(controller);
 		return;
 	}
@@ -1299,7 +1610,9 @@ void RunLocalWhisperTranscribe(
 
 	const auto ffmpeg = QStandardPaths::findExecutable(u"ffmpeg"_q);
 	if (ffmpeg.isEmpty()) {
-		controller->showToast(u"Не найден ffmpeg для конвертации аудио"_q);
+		controller->showToast(Loc(
+			u"Не найден ffmpeg для конвертации аудио"_q,
+			u"ffmpeg not found for audio conversion"_q));
 		return;
 	}
 
@@ -1308,10 +1621,15 @@ void RunLocalWhisperTranscribe(
 			QUuid::createUuid().toString(QUuid::Id128));
 	const auto ffmpegProc = new QProcess();
 	const auto weak = base::make_weak(controller.get());
+	const auto handled = std::make_shared<bool>(false);
 	QObject::connect(
 		ffmpegProc,
 		&QProcess::finished,
 		[=](int exitCode, QProcess::ExitStatus status) {
+			if (*handled) {
+				return;
+			}
+			*handled = true;
 			const auto err = QString::fromUtf8(
 				ffmpegProc->readAllStandardError()).trimmed();
 			ffmpegProc->deleteLater();
@@ -1323,7 +1641,9 @@ void RunLocalWhisperTranscribe(
 				if (strong) {
 					ShowWhisperOutputBox(
 						weak,
-						u"Ошибка конвертации ffmpeg:\n"_q + err);
+						Loc(
+							u"Ошибка конвертации ffmpeg:\n"_q,
+							u"ffmpeg conversion error:\n"_q) + err);
 				}
 				return;
 			}
@@ -1333,7 +1653,26 @@ void RunLocalWhisperTranscribe(
 			}
 			StartWhisperCommand(strong, program, buildArgs(tempWav), tempWav);
 		});
-	controller->showToast(u"Конвертация аудио через ffmpeg..."_q);
+	QObject::connect(
+		ffmpegProc,
+		&QProcess::errorOccurred,
+		[=](QProcess::ProcessError) {
+			if (*handled) {
+				return;
+			}
+			*handled = true;
+			const auto errStr = ffmpegProc->errorString();
+			ffmpegProc->deleteLater();
+			QFile::remove(tempWav);
+			if (const auto strong = weak.get()) {
+				strong->showToast(Loc(
+					u"Не удалось запустить ffmpeg: %1"_q,
+					u"Failed to start ffmpeg: %1"_q).arg(errStr));
+			}
+		});
+	controller->showToast(Loc(
+		u"Конвертация аудио через ffmpeg..."_q,
+		u"Converting audio with ffmpeg..."_q));
 	ffmpegProc->start(ffmpeg, {
 		u"-y"_q,
 		u"-i"_q,
@@ -1351,28 +1690,56 @@ void RunLocalWhisperTranscribe(
 namespace {
 
 constexpr auto kReleaseApiUrl = "https://api.github.com/repos/cipheroute/CaelestiaGram/releases/latest";
-constexpr auto kCaelestiaPatchRevision = 2;
+constexpr auto kCaelestiaPatchRevision = 3;
 
-[[nodiscard]] QString UpdaterConfigPath() {
-	auto cfgHome = qEnvironmentVariable("XDG_CONFIG_HOME");
-	if (cfgHome.isEmpty()) {
-		cfgHome = QDir::homePath() + u"/.config"_q;
+[[nodiscard]] QString ParseExpectedSha256(
+		const QString &sumsText,
+		const QString &assetFileName) {
+	if (assetFileName.isEmpty()) {
+		return {};
 	}
-	return cfgHome + u"/caelestiagram/updater.json"_q;
-}
-
-void WriteUpdaterFileSetting(bool enabled) {
-	const auto path = UpdaterConfigPath();
-	QDir().mkpath(QFileInfo(path).absolutePath());
-	auto file = QSaveFile(path);
-	if (!file.open(QIODevice::WriteOnly)) {
-		return;
+	const auto isHex64 = [](const QString &s) {
+		if (s.size() != 64) {
+			return false;
+		}
+		for (const auto ch : s) {
+			const auto u = ch.unicode();
+			if (!((u >= '0' && u <= '9')
+				|| (u >= 'a' && u <= 'f')
+				|| (u >= 'A' && u <= 'F'))) {
+				return false;
+			}
+		}
+		return true;
+	};
+	for (const auto &line : sumsText.split(u'\n', Qt::SkipEmptyParts)) {
+		const auto trimmed = line.trimmed();
+		if (trimmed.isEmpty() || trimmed.startsWith(u'#')) {
+			continue;
+		}
+		auto sep = -1;
+		for (auto i = 0; i < trimmed.size(); ++i) {
+			if (trimmed[i] == u' ' || trimmed[i] == u'\t') {
+				sep = i;
+				break;
+			}
+		}
+		if (sep <= 0) {
+			continue;
+		}
+		const auto hash = trimmed.left(sep).trimmed().toLower();
+		if (!isHex64(hash)) {
+			continue;
+		}
+		auto filePart = trimmed.mid(sep + 1).trimmed();
+		if (filePart.startsWith(u'*')) {
+			filePart = filePart.mid(1).trimmed();
+		}
+		if (QFileInfo(filePart).fileName() == assetFileName) {
+			return hash;
+		}
 	}
-	const auto doc = QJsonDocument(QJsonObject{
-		{ u"auto_update"_q, enabled },
-	});
-	file.write(doc.toJson(QJsonDocument::Indented));
-	file.commit();
+	return {};
 }
 
 [[nodiscard]] std::tuple<int, int, int, int> ParseSemVer(QString tag) {
@@ -1405,7 +1772,25 @@ void WriteUpdaterFileSetting(bool enabled) {
 	return canonical.isEmpty() ? appPath : canonical;
 }
 
+[[nodiscard]] QString AppImagePath() {
+	const auto raw = qEnvironmentVariable("APPIMAGE").trimmed();
+	if (raw.isEmpty()) {
+		return {};
+	}
+	const auto info = QFileInfo(raw);
+	if (!info.exists() || !info.isFile()) {
+		return {};
+	}
+	const auto canonical = info.canonicalFilePath();
+	return canonical.isEmpty() ? info.absoluteFilePath() : canonical;
+}
+
 [[nodiscard]] bool IsSelfUpdatable() {
+	if (const auto appImage = AppImagePath(); !appImage.isEmpty()) {
+		const auto info = QFileInfo(appImage);
+		return QFileInfo(info.absolutePath()).isWritable()
+			&& info.isWritable();
+	}
 	const auto binPath = RealBinaryPath();
 	const auto installDir = SelfInstallDir();
 	if (!installDir.isEmpty() && binPath.startsWith(installDir + u'/' )) {
@@ -1428,15 +1813,64 @@ void WriteUpdaterFileSetting(bool enabled) {
 	return it.hasNext() ? it.next() : QString();
 }
 
-void CopyDirFiles(const QString &srcDir, const QString &dstDir) {
-	QDir().mkpath(dstDir);
+[[nodiscard]] bool CopyFileAtomic(
+		const QString &srcPath,
+		const QString &dstPath,
+		QFileDevice::Permissions permissions = QFileDevice::Permissions()) {
+	const auto stagedPath = dstPath + u".new"_q;
+	QFile::remove(stagedPath);
+	if (!QFile::copy(srcPath, stagedPath)) {
+		QFile::remove(stagedPath);
+		return false;
+	}
+	if (permissions != QFileDevice::Permissions()) {
+		QFile::setPermissions(stagedPath, permissions);
+	}
+	const auto backupPath = dstPath + u".bak"_q;
+	QFile::remove(backupPath);
+	auto hasBackup = false;
+	if (QFile::exists(dstPath)) {
+		if (!QFile::rename(dstPath, backupPath)) {
+			QFile::remove(stagedPath);
+			return false;
+		}
+		hasBackup = true;
+	}
+	if (!QFile::rename(stagedPath, dstPath)) {
+		if (hasBackup) {
+			QFile::rename(backupPath, dstPath);
+		}
+		QFile::remove(stagedPath);
+		return false;
+	}
+	if (hasBackup) {
+		QFile::remove(backupPath);
+	}
+	return true;
+}
+
+[[nodiscard]] bool CopyDirRecursive(const QString &srcDir, const QString &dstDir) {
+	if (!QDir().mkpath(dstDir)) {
+		return false;
+	}
 	QDir src(srcDir);
 	for (const auto &entry : src.entryInfoList(
-			QDir::Files | QDir::NoDotAndDotDot)) {
+			QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
 		const auto dstPath = dstDir + u'/' + entry.fileName();
-		QFile::remove(dstPath);
-		QFile::copy(entry.absoluteFilePath(), dstPath);
+		if (entry.isDir()) {
+			if (!CopyDirRecursive(entry.absoluteFilePath(), dstPath)) {
+				return false;
+			}
+			continue;
+		}
+		if (!CopyFileAtomic(
+				entry.absoluteFilePath(),
+				dstPath,
+				entry.permissions())) {
+			return false;
+		}
 	}
+	return true;
 }
 
 void ShowUpdateAvailableBox(
@@ -1447,6 +1881,7 @@ void ShowUpdateAvailableBox(
 		const QString &assetUrl,
 		const QString &assetName,
 		const QString &shaUrl) {
+	const auto safeAssetName = QFileInfo(assetName).fileName();
 	const auto weak = base::make_weak(controller.get());
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(
@@ -1479,7 +1914,11 @@ void ShowUpdateAvailableBox(
 				st::boxRowPadding + QMargins(0, 8, 0, 0));
 		}
 
-		const auto canSelfUpdate = IsSelfUpdatable() && !assetUrl.isEmpty();
+		const auto canSelfUpdate = IsSelfUpdatable()
+			&& !assetUrl.isEmpty()
+			&& !safeAssetName.isEmpty()
+			&& (safeAssetName != u"."_q)
+			&& (safeAssetName != u".."_q);
 		const auto statusText = canSelfUpdate
 			? Loc(
 				u"Нажмите «Скачать и установить», чтобы обновить клиент и перезапустить его."_q,
@@ -1496,8 +1935,22 @@ void ShowUpdateAvailableBox(
 
 		const auto manager = Ui::CreateChild<QNetworkAccessManager>(box.get());
 		const auto downloading = std::make_shared<bool>(false);
+		const auto cancelled = std::make_shared<bool>(false);
+		const auto activeReply = std::make_shared<QPointer<QNetworkReply>>();
+		const auto activeTar = std::make_shared<QPointer<QProcess>>();
 		const auto weakBox = base::make_weak(box.get());
 		const auto weakStatus = QPointer<Ui::FlatLabel>(statusLabel);
+
+		box->lifetime().add([=] {
+			*cancelled = true;
+			if (*activeReply) {
+				(*activeReply)->abort();
+				*activeReply = nullptr;
+			}
+			if (*activeTar) {
+				(*activeTar)->kill();
+			}
+		});
 
 		if (canSelfUpdate) {
 			box->addButton(
@@ -1505,16 +1958,36 @@ void ShowUpdateAvailableBox(
 					u"Скачать и установить"_q,
 					u"Download & install"_q)),
 				[=] {
-					if (*downloading) {
+					if (*downloading || *cancelled) {
 						return;
 					}
 					*downloading = true;
 
 					const auto startArchiveDownload = [=](const QString &expectedSha) {
-						const auto installDir = QFileInfo(RealBinaryPath()).absolutePath();
-						const auto updateDir = installDir + u"/.update"_q;
+						if (*cancelled || !weakBox) {
+							*downloading = false;
+							return;
+						}
+						if (expectedSha.isEmpty()) {
+							*downloading = false;
+							if (weakStatus) {
+								weakStatus->setText(Loc(
+									u"Контрольная сумма SHA-256 отсутствует. Установка отменена."_q,
+									u"SHA-256 checksum missing. Update aborted."_q));
+							}
+							return;
+						}
+
+						const auto appImagePath = AppImagePath();
+						const auto isAppImage = !appImagePath.isEmpty();
+						const auto installDir = isAppImage
+							? QFileInfo(appImagePath).absolutePath()
+							: QFileInfo(RealBinaryPath()).absolutePath();
+						const auto updateDir = isAppImage
+							? (installDir + u"/.caelestia-update"_q)
+							: (installDir + u"/.update"_q);
 						QDir().mkpath(updateDir);
-						const auto archivePath = updateDir + u'/' + assetName;
+						const auto archivePath = updateDir + u'/' + safeAssetName;
 						const auto saveFile = std::make_shared<QSaveFile>(archivePath);
 						if (!saveFile->open(QIODevice::WriteOnly)) {
 							*downloading = false;
@@ -1541,11 +2014,12 @@ void ShowUpdateAvailableBox(
 							u"CaelestiaGram-Updater/"_q + ReleaseVersion());
 
 						const auto reply = manager->get(req);
+						*activeReply = reply;
 						QObject::connect(
 							reply,
 							&QNetworkReply::downloadProgress,
 							[=](qint64 got, qint64 total) {
-								if (!weakStatus) {
+								if (*cancelled || !weakStatus) {
 									return;
 								}
 								if (total > 0) {
@@ -1560,6 +2034,14 @@ void ShowUpdateAvailableBox(
 								}
 							});
 						QObject::connect(reply, &QNetworkReply::finished, [=] {
+							*activeReply = nullptr;
+							if (*cancelled || !weakBox) {
+								saveFile->cancelWriting();
+								reply->deleteLater();
+								QDir(updateDir).removeRecursively();
+								*downloading = false;
+								return;
+							}
 							saveFile->write(reply->readAll());
 							const auto ok = (reply->error() == QNetworkReply::NoError)
 								&& saveFile->commit();
@@ -1567,6 +2049,7 @@ void ShowUpdateAvailableBox(
 							reply->deleteLater();
 							if (!ok) {
 								saveFile->cancelWriting();
+								QDir(updateDir).removeRecursively();
 								*downloading = false;
 								if (weakStatus) {
 									weakStatus->setText(Loc(
@@ -1576,10 +2059,16 @@ void ShowUpdateAvailableBox(
 								return;
 							}
 
-							if (!expectedSha.isEmpty()) {
+							{
 								QFile checkFile(archivePath);
 								if (!checkFile.open(QIODevice::ReadOnly)) {
+									QDir(updateDir).removeRecursively();
 									*downloading = false;
+									if (weakStatus) {
+										weakStatus->setText(Loc(
+											u"Не удалось прочитать скачанный архив для проверки SHA-256"_q,
+											u"Failed to read downloaded archive for SHA-256 check"_q));
+									}
 									return;
 								}
 								QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -1587,7 +2076,7 @@ void ShowUpdateAvailableBox(
 								const auto actualSha = QString::fromLatin1(
 									hash.result().toHex()).toLower();
 								if (actualSha != expectedSha.toLower()) {
-									QFile::remove(archivePath);
+									QDir(updateDir).removeRecursively();
 									*downloading = false;
 									if (weakStatus) {
 										weakStatus->setText(Loc(
@@ -1596,6 +2085,129 @@ void ShowUpdateAvailableBox(
 									}
 									return;
 								}
+							}
+
+							if (isAppImage) {
+								if (weakStatus) {
+									weakStatus->setText(Loc(
+										u"Установка обновления..."_q,
+										u"Installing update..."_q));
+								}
+								const auto execPerms = QFileDevice::ReadOwner
+									| QFileDevice::WriteOwner
+									| QFileDevice::ExeOwner
+									| QFileDevice::ReadGroup
+									| QFileDevice::ExeGroup
+									| QFileDevice::ReadOther
+									| QFileDevice::ExeOther;
+								if (!QFile::setPermissions(archivePath, execPerms)) {
+									QDir(updateDir).removeRecursively();
+									*downloading = false;
+									if (weakStatus) {
+										weakStatus->setText(Loc(
+											u"Не удалось задать права на запуск нового AppImage"_q,
+											u"Failed to set executable permissions on updated AppImage"_q));
+									}
+									return;
+								}
+								const auto stagedPath = appImagePath + u".new"_q;
+								const auto backupPath = appImagePath + u".bak"_q;
+								QFile::remove(stagedPath);
+								QFile::remove(backupPath);
+								auto stagedOk = QFile::rename(archivePath, stagedPath);
+								if (!stagedOk) {
+									stagedOk = QFile::copy(archivePath, stagedPath)
+										&& QFile::setPermissions(stagedPath, execPerms);
+								}
+								if (!stagedOk) {
+									QFile::remove(stagedPath);
+									QDir(updateDir).removeRecursively();
+									*downloading = false;
+									if (weakStatus) {
+										weakStatus->setText(Loc(
+											u"Не удалось подготовить новый AppImage"_q,
+											u"Failed to stage updated AppImage"_q));
+									}
+									return;
+								}
+								auto hasBackup = false;
+								if (QFile::exists(appImagePath)) {
+									if (!QFile::rename(appImagePath, backupPath)) {
+										QFile::remove(stagedPath);
+										QDir(updateDir).removeRecursively();
+										*downloading = false;
+										if (weakStatus) {
+											weakStatus->setText(Loc(
+												u"Не удалось создать резервную копию AppImage"_q,
+												u"Failed to back up current AppImage"_q));
+										}
+										return;
+									}
+									hasBackup = true;
+								}
+								if (!QFile::rename(stagedPath, appImagePath)) {
+									if (hasBackup) {
+										QFile::rename(backupPath, appImagePath);
+									}
+									QFile::remove(stagedPath);
+									QDir(updateDir).removeRecursively();
+									*downloading = false;
+									if (weakStatus) {
+										weakStatus->setText(Loc(
+											u"Не удалось заменить AppImage"_q,
+											u"Failed to replace AppImage"_q));
+									}
+									return;
+								}
+								if (hasBackup) {
+									QFile::remove(backupPath);
+								}
+								QDir(updateDir).removeRecursively();
+
+								auto env = QProcessEnvironment::systemEnvironment();
+								env.remove(u"APPIMAGE"_q);
+								env.remove(u"APPDIR"_q);
+								env.remove(u"ARGV0"_q);
+								env.remove(u"OWD"_q);
+								if (env.contains(u"CAELESTIA_ORIG_LD_LIBRARY_PATH"_q)) {
+									const auto origLd = env.value(u"CAELESTIA_ORIG_LD_LIBRARY_PATH"_q);
+									if (origLd.isEmpty()) {
+										env.remove(u"LD_LIBRARY_PATH"_q);
+									} else {
+										env.insert(u"LD_LIBRARY_PATH"_q, origLd);
+									}
+									env.remove(u"CAELESTIA_ORIG_LD_LIBRARY_PATH"_q);
+								} else if (env.value(u"LD_LIBRARY_PATH"_q).contains(u"/tmp/.mount_"_q)) {
+									env.remove(u"LD_LIBRARY_PATH"_q);
+								}
+								if (env.contains(u"CAELESTIA_ORIG_QT_PLUGIN_PATH"_q)) {
+									const auto origQt = env.value(u"CAELESTIA_ORIG_QT_PLUGIN_PATH"_q);
+									if (origQt.isEmpty()) {
+										env.remove(u"QT_PLUGIN_PATH"_q);
+									} else {
+										env.insert(u"QT_PLUGIN_PATH"_q, origQt);
+									}
+									env.remove(u"CAELESTIA_ORIG_QT_PLUGIN_PATH"_q);
+								} else if (env.value(u"QT_PLUGIN_PATH"_q).contains(u"/tmp/.mount_"_q)) {
+									env.remove(u"QT_PLUGIN_PATH"_q);
+								}
+
+								QProcess restartProc;
+								restartProc.setProgram(appImagePath);
+								restartProc.setArguments({});
+								restartProc.setWorkingDirectory(installDir);
+								restartProc.setProcessEnvironment(env);
+								if (restartProc.startDetached()) {
+									Core::Quit();
+								} else {
+									*downloading = false;
+									if (weakStatus) {
+										weakStatus->setText(Loc(
+											u"Обновление установлено. Перезапустите приложение вручную."_q,
+											u"Update installed. Please restart the application manually."_q));
+									}
+								}
+								return;
 							}
 
 							if (weakStatus) {
@@ -1609,11 +2221,41 @@ void ShowUpdateAvailableBox(
 							QDir().mkpath(stageDir);
 
 							const auto tar = new QProcess();
+							*activeTar = tar;
+							const auto tarHandled = std::make_shared<bool>(false);
+							QObject::connect(
+								tar,
+								&QProcess::errorOccurred,
+								[=](QProcess::ProcessError) {
+									if (*tarHandled) {
+										return;
+									}
+									*tarHandled = true;
+									*activeTar = nullptr;
+									tar->deleteLater();
+									QDir(updateDir).removeRecursively();
+									*downloading = false;
+									if (!*cancelled && weakStatus) {
+										weakStatus->setText(Loc(
+											u"Не удалось запустить tar для распаковки архива"_q,
+											u"Failed to start tar to extract archive"_q));
+									}
+								});
 							QObject::connect(
 								tar,
 								&QProcess::finished,
 								[=](int code, QProcess::ExitStatus st) {
+									if (*tarHandled) {
+										return;
+									}
+									*tarHandled = true;
+									*activeTar = nullptr;
 									tar->deleteLater();
+									if (*cancelled || !weakBox || Core::Quitting()) {
+										QDir(updateDir).removeRecursively();
+										*downloading = false;
+										return;
+									}
 									if (st != QProcess::NormalExit || code != 0) {
 										QDir(updateDir).removeRecursively();
 										*downloading = false;
@@ -1637,12 +2279,56 @@ void ShowUpdateAvailableBox(
 										}
 										return;
 									}
-									const auto newLibDir = QFileInfo(newBin).absolutePath() + u"/lib"_q;
+									const auto newRoot = QFileInfo(newBin).absolutePath();
+									const auto newLibDir = newRoot + u"/lib"_q;
 									if (QDir(newLibDir).exists()) {
-										CopyDirFiles(newLibDir, installDir + u"/lib"_q);
+										if (!CopyDirRecursive(newLibDir, installDir + u"/lib"_q)) {
+											QDir(updateDir).removeRecursively();
+											*downloading = false;
+											if (weakStatus) {
+												weakStatus->setText(Loc(
+													u"Не удалось обновить библиотеки"_q,
+													u"Failed to update bundled libraries"_q));
+											}
+											return;
+										}
+									} else {
+										QDir(installDir + u"/lib"_q).removeRecursively();
+									}
+									const auto newPluginsDir = newRoot + u"/plugins"_q;
+									if (QDir(newPluginsDir).exists()) {
+										if (!CopyDirRecursive(newPluginsDir, installDir + u"/plugins"_q)) {
+											QDir(updateDir).removeRecursively();
+											*downloading = false;
+											if (weakStatus) {
+												weakStatus->setText(Loc(
+													u"Не удалось обновить плагины Qt"_q,
+													u"Failed to update Qt plugins"_q));
+											}
+											return;
+										}
+									} else {
+										QDir(installDir + u"/plugins"_q).removeRecursively();
+									}
+									const auto newQtConf = newRoot + u"/qt.conf"_q;
+									const auto dstQtConf = installDir + u"/qt.conf"_q;
+									if (QFile::exists(newQtConf)) {
+										if (!CopyFileAtomic(newQtConf, dstQtConf)) {
+											QDir(updateDir).removeRecursively();
+											*downloading = false;
+											if (weakStatus) {
+												weakStatus->setText(Loc(
+													u"Не удалось обновить qt.conf"_q,
+													u"Failed to update qt.conf"_q));
+											}
+											return;
+										}
+									} else {
+										QFile::remove(dstQtConf);
 									}
 									const auto targetBin = RealBinaryPath();
 									const auto stagedBin = targetBin + u".new"_q;
+									const auto backupBin = targetBin + u".bak"_q;
 									QFile::remove(stagedBin);
 									if (!QFile::copy(newBin, stagedBin)) {
 										QDir(updateDir).removeRecursively();
@@ -1654,33 +2340,122 @@ void ShowUpdateAvailableBox(
 										}
 										return;
 									}
-									QFile::setPermissions(
-										stagedBin,
-										QFileDevice::ReadOwner
-											| QFileDevice::WriteOwner
-											| QFileDevice::ExeOwner
-											| QFileDevice::ReadGroup
-											| QFileDevice::ExeGroup
-											| QFileDevice::ReadOther
-											| QFileDevice::ExeOther);
-									QFile::remove(targetBin);
-									QFile::rename(stagedBin, targetBin);
+									if (!QFile::setPermissions(
+											stagedBin,
+											QFileDevice::ReadOwner
+												| QFileDevice::WriteOwner
+												| QFileDevice::ExeOwner
+												| QFileDevice::ReadGroup
+												| QFileDevice::ExeGroup
+												| QFileDevice::ReadOther
+												| QFileDevice::ExeOther)) {
+										QFile::remove(stagedBin);
+										QDir(updateDir).removeRecursively();
+										*downloading = false;
+										if (weakStatus) {
+											weakStatus->setText(Loc(
+												u"Не удалось задать права на запуск нового бинарника"_q,
+												u"Failed to set executable permissions on updated binary"_q));
+										}
+										return;
+									}
+									QFile::remove(backupBin);
+									auto hasBackup = false;
+									if (QFile::exists(targetBin)) {
+										if (!QFile::rename(targetBin, backupBin)) {
+											QFile::remove(stagedBin);
+											QDir(updateDir).removeRecursively();
+											*downloading = false;
+											if (weakStatus) {
+												weakStatus->setText(Loc(
+													u"Не удалось создать резервную копию бинарника"_q,
+													u"Failed to back up current binary"_q));
+											}
+											return;
+										}
+										hasBackup = true;
+									}
+									if (!QFile::rename(stagedBin, targetBin)) {
+										if (hasBackup) {
+											QFile::rename(backupBin, targetBin);
+										}
+										QFile::remove(stagedBin);
+										QDir(updateDir).removeRecursively();
+										*downloading = false;
+										if (weakStatus) {
+											weakStatus->setText(Loc(
+												u"Не удалось заменить бинарник"_q,
+												u"Failed to replace binary"_q));
+										}
+										return;
+									}
+									if (hasBackup) {
+										QFile::remove(backupBin);
+									}
 									QDir(updateDir).removeRecursively();
-									QProcess::startDetached(targetBin, {});
-									Core::Quit();
+
+									const auto libDir = installDir + u"/lib"_q;
+									const auto pluginsDir = installDir + u"/plugins"_q;
+									auto env = QProcessEnvironment::systemEnvironment();
+									if (QDir(libDir).exists()) {
+										const auto existingLd = env.value(u"LD_LIBRARY_PATH"_q);
+										env.insert(
+											u"LD_LIBRARY_PATH"_q,
+											existingLd.isEmpty()
+												? libDir
+												: (libDir + u':' + existingLd));
+									}
+									if (QDir(pluginsDir).exists()) {
+										env.insert(u"QT_PLUGIN_PATH"_q, pluginsDir);
+									}
+									QProcess restartProc;
+									restartProc.setProgram(targetBin);
+									restartProc.setArguments({});
+									restartProc.setWorkingDirectory(installDir);
+									restartProc.setProcessEnvironment(env);
+									if (restartProc.startDetached()) {
+										Core::Quit();
+									} else {
+										*downloading = false;
+										if (weakStatus) {
+											weakStatus->setText(Loc(
+												u"Обновление установлено. Перезапустите приложение вручную."_q,
+												u"Update installed. Please restart the application manually."_q));
+										}
+									}
 								});
-							tar->start(u"tar"_q, {
-								u"--zstd"_q,
-								u"-xf"_q,
-								archivePath,
-								u"-C"_q,
-								stageDir,
-							});
+							const auto tarArgs = safeAssetName.endsWith(u".tar.xz"_q)
+								? QStringList{
+									u"-xJf"_q,
+									archivePath,
+									u"-C"_q,
+									stageDir,
+								}
+								: safeAssetName.endsWith(u".tar.zst"_q)
+								? QStringList{
+									u"--zstd"_q,
+									u"-xf"_q,
+									archivePath,
+									u"-C"_q,
+									stageDir,
+								}
+								: QStringList{
+									u"-xf"_q,
+									archivePath,
+									u"-C"_q,
+									stageDir,
+								};
+							tar->start(u"tar"_q, tarArgs);
 						});
 					};
 
 					if (shaUrl.isEmpty()) {
-						startArchiveDownload(QString());
+						*downloading = false;
+						if (weakStatus) {
+							weakStatus->setText(Loc(
+								u"Не найдена контрольная сумма (SHA256SUMS). Установка отменена."_q,
+								u"Missing SHA256SUMS checksum file. Update aborted."_q));
+						}
 						return;
 					}
 					if (weakStatus) {
@@ -1696,16 +2471,37 @@ void ShowUpdateAvailableBox(
 						QNetworkRequest::UserAgentHeader,
 						u"CaelestiaGram-Updater/"_q + ReleaseVersion());
 					const auto shaReply = manager->get(shaReq);
+					*activeReply = shaReply;
 					QObject::connect(shaReply, &QNetworkReply::finished, [=] {
+						*activeReply = nullptr;
+						const auto err = shaReply->error();
+						const auto errStr = shaReply->errorString();
 						const auto data = QString::fromUtf8(shaReply->readAll());
 						shaReply->deleteLater();
-						QString expected;
-						for (const auto &line : data.split(u'\n', Qt::SkipEmptyParts)) {
-							const auto trimmed = line.trimmed();
-							if (trimmed.endsWith(assetName)) {
-								expected = trimmed.section(u' ', 0, 0).trimmed();
-								break;
+						if (*cancelled || !weakBox) {
+							*downloading = false;
+							return;
+						}
+						if (err != QNetworkReply::NoError) {
+							*downloading = false;
+							if (weakStatus) {
+								weakStatus->setText(Loc(
+									u"Ошибка загрузки контрольной суммы: %1"_q,
+									u"Failed to fetch checksums: %1"_q).arg(errStr));
 							}
+							return;
+						}
+						const auto expected = ParseExpectedSha256(
+							data,
+							safeAssetName);
+						if (expected.isEmpty()) {
+							*downloading = false;
+							if (weakStatus) {
+								weakStatus->setText(Loc(
+									u"Контрольная сумма для %1 не найдена в SHA256SUMS. Установка отменена."_q,
+									u"Checksum for %1 not found in SHA256SUMS. Update aborted."_q).arg(safeAssetName));
+							}
+							return;
 						}
 						startArchiveDownload(expected);
 					});
@@ -1741,6 +2537,7 @@ bool AutoUpdateEnabled() {
 }
 
 void SetAutoUpdateEnabled(bool enabled) {
+	gAutoUpdateTouched = true;
 	Config::Instance().setBool(u"auto_update"_q, enabled);
 	WriteUpdaterFileSetting(enabled);
 }
@@ -1820,19 +2617,42 @@ void CheckForUpdates(
 			u"https://github.com/cipheroute/CaelestiaGram/releases/latest"_q);
 		const auto changelog = obj.value(u"body"_q).toString();
 
-		QString assetUrl;
-		QString assetName;
+		QString appImageUrl;
+		QString appImageName;
+		QString tarXzUrl;
+		QString tarXzName;
+		QString tarZstUrl;
+		QString tarZstName;
 		QString shaUrl;
 		for (const auto &val : obj.value(u"assets"_q).toArray()) {
 			const auto asset = val.toObject();
 			const auto name = asset.value(u"name"_q).toString();
 			const auto url = asset.value(u"browser_download_url"_q).toString();
-			if (name.endsWith(u".tar.zst"_q) && name.contains(u"linux-x86_64"_q)) {
-				assetName = name;
-				assetUrl = url;
+			if (name.endsWith(u".AppImage"_q) && name.contains(u"linux-x86_64"_q)) {
+				appImageName = name;
+				appImageUrl = url;
+			} else if (name.endsWith(u".tar.xz"_q) && name.contains(u"linux-x86_64"_q)) {
+				tarXzName = name;
+				tarXzUrl = url;
+			} else if (name.endsWith(u".tar.zst"_q) && name.contains(u"linux-x86_64"_q)) {
+				tarZstName = name;
+				tarZstUrl = url;
 			} else if (name == u"SHA256SUMS"_q) {
 				shaUrl = url;
 			}
+		}
+
+		QString assetUrl;
+		QString assetName;
+		if (!AppImagePath().isEmpty()) {
+			assetName = appImageName;
+			assetUrl = appImageUrl;
+		} else if (!tarXzUrl.isEmpty()) {
+			assetName = tarXzName;
+			assetUrl = tarXzUrl;
+		} else {
+			assetName = tarZstName;
+			assetUrl = tarZstUrl;
 		}
 
 		if (const auto c = resolveController()) {

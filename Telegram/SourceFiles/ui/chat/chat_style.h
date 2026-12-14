@@ -233,6 +233,7 @@ struct ChatPaintContext {
 	mutable QRect highlightInterpolateTo;
 	crl::time now = 0;
 	Ui::Controls::SwipeContextData gestureHorizontal;
+	float64 chatWideProgress = -1.;
 
 	void translate(int x, int y) {
 		viewport.translate(x, y);

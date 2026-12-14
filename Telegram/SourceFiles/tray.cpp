@@ -83,6 +83,12 @@ void Tray::create() {
 		updateMenuText();
 	}, _tray.lifetime());
 
+	Caelestia::Config::Instance().intChanges(
+		u"caelestia_language"_q
+	) | rpl::skip(1) | rpl::on_next([=] {
+		updateMenuText();
+	}, _tray.lifetime());
+
 	_tray.iconClicks(
 	) | rpl::on_next([=] {
 		const auto skipTrayClick = (_lastTrayClickTime > 0)
@@ -129,8 +135,8 @@ void Tray::rebuildMenu() {
 		auto ghostText = _textUpdates.events(
 		) | rpl::map([=] {
 			return Caelestia::GhostActive()
-				? u"✓ Режим призрака"_q
-				: u"Режим призрака"_q;
+				? Caelestia::Loc(u"✓ Режим призрака"_q, u"✓ Ghost mode"_q)
+				: Caelestia::Loc(u"Режим призрака"_q, u"Ghost mode"_q);
 		});
 
 		_tray.addAction(
@@ -140,8 +146,8 @@ void Tray::rebuildMenu() {
 		auto streamerText = _textUpdates.events(
 		) | rpl::map([=] {
 			return Caelestia::Streamer::Active()
-				? u"✓ Режим стримера"_q
-				: u"Режим стримера"_q;
+				? Caelestia::Loc(u"✓ Режим стримера"_q, u"✓ Streamer mode"_q)
+				: Caelestia::Loc(u"Режим стримера"_q, u"Streamer mode"_q);
 		});
 
 		_tray.addAction(
@@ -152,13 +158,13 @@ void Tray::rebuildMenu() {
 		) | rpl::map([=] {
 			const auto preset = Caelestia::Int(u"behavior_preset"_q, 0);
 			const auto name = (preset == 1)
-				? u"Призрак"_q
+				? Caelestia::Loc(u"Призрак"_q, u"Ghost"_q)
 				: (preset == 2)
-				? u"Стример"_q
+				? Caelestia::Loc(u"Стример"_q, u"Streamer"_q)
 				: (preset == 3)
-				? u"Фокус"_q
-				: u"Обычный"_q;
-			return u"Профиль: "_q + name;
+				? Caelestia::Loc(u"Фокус"_q, u"Focus"_q)
+				: Caelestia::Loc(u"Обычный"_q, u"Normal"_q);
+			return Caelestia::Loc(u"Профиль: "_q, u"Profile: "_q) + name;
 		});
 
 		_tray.addAction(

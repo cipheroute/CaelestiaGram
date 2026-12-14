@@ -157,12 +157,15 @@ void JumpDownButton::paintEvent(QPaintEvent *e) {
 			int(std::lround(10.0 + 6.0 * hoverVal + 4.0 * pressVal)),
 			0,
 			255));
-		p.setPen(QPen(rim, 1.0));
+		const auto strokeW = float64(style::ConvertScaleExact(1.0));
+		const auto halfStroke = strokeW / 2.0;
+		p.setPen(QPen(rim, strokeW));
 		p.setBrush(Qt::NoBrush);
 		p.drawRoundedRect(
-			fabRect.marginsRemoved(QMarginsF(0.5, 0.5, 0.5, 0.5)),
-			std::max(0.0, r - 0.5),
-			std::max(0.0, r - 0.5));
+			fabRect.marginsRemoved(
+				QMarginsF(halfStroke, halfStroke, halfStroke, halfStroke)),
+			std::max(0.0, r - halfStroke),
+			std::max(0.0, r - halfStroke));
 		p.setPen(Qt::NoPen);
 
 		QPainterPath clipPath;

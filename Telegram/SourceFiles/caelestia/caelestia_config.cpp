@@ -1,6 +1,7 @@
 #include "caelestia/caelestia_config.h"
 
 #include "base/flat_set.h"
+#include "caelestia/caelestia_streamer.h"
 #include "lang/lang_instance.h"
 #include "ui/text/text_entity.h"
 
@@ -18,11 +19,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 namespace Caelestia {
 namespace {
 
 constexpr auto kSaveDelay = crl::time(300);
+
+[[nodiscard]] std::recursive_mutex &ConfigMutex() {
+	static std::recursive_mutex mutex;
+	return mutex;
+}
 
 [[nodiscard]] const QJsonObject &Defaults() {
 	static const auto result = QJsonObject{
@@ -68,6 +75,8 @@ constexpr auto kSaveDelay = crl::time(300);
 
 		// Streamer Mode
 		{ u"streamer_mode"_q, false },
+		{ u"streamer_full"_q, false },
+		{ u"streamer_profile"_q, true },
 		{ u"streamer_auto_obs"_q, false },
 		{ u"streamer_notifications_off"_q, true },
 		{ u"streamer_everywhere"_q, false },
@@ -381,6 +390,7 @@ Config::Config()
 }
 
 void Config::setWorkingDir(const QString &path) {
+	std::scoped_lock lock(ConfigMutex());
 	_workingDir = path;
 	_path = path + u"tdata/caelestia_features.json"_q;
 	_loaded = false;
@@ -389,14 +399,17 @@ void Config::setWorkingDir(const QString &path) {
 }
 
 QString Config::workingDir() const {
+	std::scoped_lock lock(ConfigMutex());
 	return _workingDir;
 }
 
 QString Config::path() const {
+	std::scoped_lock lock(ConfigMutex());
 	return _path;
 }
 
 void Config::load() {
+	std::scoped_lock lock(ConfigMutex());
 	if (_loaded) {
 		return;
 	}
@@ -423,6 +436,7 @@ void Config::setValue(const QString &key, QJsonValue value) {
 }
 
 QJsonValue Config::value(const QString &key) const {
+	std::scoped_lock lock(ConfigMutex());
 	const_cast<Config*>(this)->load();
 	const auto i = _values.constFind(key);
 	if (i != _values.constEnd()) {
@@ -432,17 +446,20 @@ QJsonValue Config::value(const QString &key) const {
 }
 
 void Config::set(const QString &key, QJsonValue value) {
-	load();
-	const auto def = Defaults().value(key);
-	if (!def.isUndefined() && value == def) {
-		if (!_values.contains(key)) {
+	{
+		std::scoped_lock lock(ConfigMutex());
+		load();
+		const auto def = Defaults().value(key);
+		if (!def.isUndefined() && value == def) {
+			if (!_values.contains(key)) {
+				return;
+			}
+			_values.remove(key);
+		} else if (_values.value(key) == value) {
 			return;
+		} else {
+			_values.insert(key, value);
 		}
-		_values.remove(key);
-	} else if (_values.value(key) == value) {
-		return;
-	} else {
-		_values.insert(key, value);
 	}
 	_saveTimer.callOnce(kSaveDelay);
 	_changes.fire_copy(key);
@@ -528,6 +545,7 @@ rpl::producer<QString> Config::changes() const {
 }
 
 QByteArray Config::exportJson() const {
+	std::scoped_lock lock(ConfigMutex());
 	const_cast<Config*>(this)->load();
 	return QJsonDocument(_values).toJson(QJsonDocument::Indented);
 }
@@ -537,44 +555,81 @@ bool Config::importJson(const QByteArray &data) {
 	if (!document.isObject()) {
 		return false;
 	}
-	load();
 	const auto imported = document.object();
+	auto autoUpdateNotified = false;
+	{
+		std::scoped_lock lock(ConfigMutex());
+		load();
+	}
 	for (auto i = imported.begin(); i != imported.end(); ++i) {
 		if (Defaults().contains(i.key())) {
+			const auto prev = value(i.key());
 			set(i.key(), i.value());
+			if (i.key() == u"auto_update"_q && prev != value(i.key())) {
+				autoUpdateNotified = true;
+			}
 		}
+	}
+	if (!autoUpdateNotified) {
+		_changes.fire_copy(u"auto_update"_q);
 	}
 	return true;
 }
 
 void Config::reset() {
-	load();
-	const auto keys = _values.keys();
+	QStringList keys;
+	{
+		std::scoped_lock lock(ConfigMutex());
+		load();
+		keys = _values.keys();
+	}
+	auto autoUpdateNotified = false;
 	for (const auto &key : keys) {
 		if (Defaults().contains(key)) {
-			set(key, Defaults().value(key));
+			const auto prev = value(key);
+			const auto def = Defaults().value(key);
+			set(key, def);
+			if (key == u"auto_update"_q && prev != value(key)) {
+				autoUpdateNotified = true;
+			}
 		} else {
-			_values.remove(key);
+			{
+				std::scoped_lock lock(ConfigMutex());
+				_values.remove(key);
+			}
+			if (key == u"auto_update"_q) {
+				autoUpdateNotified = true;
+			}
 			_changes.fire_copy(key);
 		}
 	}
 	_saveTimer.callOnce(kSaveDelay);
+	if (!autoUpdateNotified) {
+		_changes.fire_copy(u"auto_update"_q);
+	}
 }
 
 void Config::saveNow() {
 	_saveTimer.cancel();
-	if (_path.isEmpty()) {
-		return;
+	QString filePath;
+	QByteArray payload;
+	{
+		std::scoped_lock lock(ConfigMutex());
+		filePath = _path;
+		if (filePath.isEmpty()) {
+			return;
+		}
+		payload = QJsonDocument(_values).toJson(QJsonDocument::Indented);
 	}
-	const auto dirPath = QFileInfo(path()).absolutePath();
+	const auto dirPath = QFileInfo(filePath).absolutePath();
 	if (!dirPath.isEmpty()) {
 		QDir().mkpath(dirPath);
 	}
-	auto file = QSaveFile(path());
+	auto file = QSaveFile(filePath);
 	if (!file.open(QIODevice::WriteOnly)) {
 		return;
 	}
-	file.write(QJsonDocument(_values).toJson(QJsonDocument::Indented));
+	file.write(payload);
 	file.commit();
 }
 
@@ -729,10 +784,15 @@ int RecentStickersLimit(int serverLimit) {
 }
 
 PhoneMode SelfPhoneMode() {
-	if (Bool(u"streamer_mode"_q) && Int(u"streamer_phone"_q) > 0) {
-		return (Int(u"streamer_phone"_q) == 2)
-			? PhoneMode::Unknown
-			: PhoneMode::Spoiler;
+	if (Bool(u"streamer_mode"_q)) {
+		if (Bool(u"streamer_full"_q)) {
+			return PhoneMode::Unknown;
+		}
+		switch (Int(u"streamer_phone"_q, 0)) {
+		case 0: return PhoneMode::Unknown;
+		case 1: return PhoneMode::Spoiler;
+		default: break;
+		}
 	}
 	if (!Bool(u"hide_phone"_q)) {
 		return PhoneMode::Shown;
@@ -743,11 +803,14 @@ PhoneMode SelfPhoneMode() {
 }
 
 QString SelfPhoneText(const QString &formatted) {
+	if (Streamer::DemoMode()) {
+		return Streamer::SelfPhoneText(formatted);
+	}
 	const auto mode = SelfPhoneMode();
 	if (mode == PhoneMode::Shown) {
 		return formatted;
 	} else if (mode == PhoneMode::Unknown) {
-		return u"Скрытый номер"_q;
+		return Loc(u"Скрытый номер"_q, u"Hidden number"_q);
 	}
 	auto result = formatted;
 	auto digits = 0;

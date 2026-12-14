@@ -1100,6 +1100,8 @@ private:
 	Qt::CursorShape _cursor = style::cur_default;
 
 	bool _isChatWide = false;
+	bool _chatWideInitialized = false;
+	Ui::Animations::Simple _chatWideAnimation;
 	bool _refreshingViewer = false;
 	bool _firstContentShown = false;
 	bool _showFinished = false;

@@ -38,7 +38,50 @@ export CCACHE_DEPEND=1
 export CCACHE_PCH_EXTSUM=1
 export CCACHE_SLOPPINESS="pch_defines,time_macros,include_file_mtime,include_file_ctime"
 
+for cmd in cmake ninja; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        echo "Error: required build tool not found: $cmd" >&2
+        exit 1
+    fi
+done
+
 if [ "$FORCE_CONFIGURE" = "1" ] || [ ! -f "$BUILD_DIR/build.ninja" ]; then
+    MISSING_TOOLS=()
+    for cmd in clang clang++ ccache; do
+        command -v "$cmd" >/dev/null 2>&1 || MISSING_TOOLS+=("$cmd")
+    done
+    if ! command -v ld.mold >/dev/null 2>&1 && ! command -v mold >/dev/null 2>&1; then
+        MISSING_TOOLS+=("mold")
+    fi
+    if [ "${#MISSING_TOOLS[@]}" -gt 0 ]; then
+        echo "Error: missing build toolchain tools: ${MISSING_TOOLS[*]}" >&2
+        echo "Install clang, ninja, mold, ccache, and cmake before configuring." >&2
+        exit 1
+    fi
+
+    MISSING_DEPS=()
+    [ -d "$ROOT/.deps/td/install/lib/cmake/tde2e" ] || MISSING_DEPS+=(".deps/td/install/lib/cmake/tde2e")
+    [ -d "$ROOT/.deps/wallet-engine-0.0.7/install" ] || MISSING_DEPS+=(".deps/wallet-engine-0.0.7/install")
+    HAS_TG_OWT=0
+    for tg_owt_dir in \
+        "$ROOT/.deps/tg_owt-r500/usr/lib/cmake/tg_owt" \
+        /usr/lib/cmake/tg_owt \
+        /usr/lib64/cmake/tg_owt \
+        /usr/local/lib/cmake/tg_owt \
+        /usr/lib/x86_64-linux-gnu/cmake/tg_owt; do
+        if [ -d "$tg_owt_dir" ]; then
+            HAS_TG_OWT=1
+            break
+        fi
+    done
+    [ "$HAS_TG_OWT" = "1" ] || MISSING_DEPS+=(".deps/tg_owt-r500/usr/lib/cmake/tg_owt (or system tg_owt)")
+    if [ "${#MISSING_DEPS[@]}" -gt 0 ]; then
+        echo "Error: missing required prebuilt dependencies in .deps/:" >&2
+        printf '  - %s\n' "${MISSING_DEPS[@]}" >&2
+        echo ".deps/ is excluded from git (.gitignore) and must be populated before building from source." >&2
+        exit 1
+    fi
+
     API_ARGS=()
     if [ -f "$ROOT/.env.local" ]; then
         set -a

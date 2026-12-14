@@ -149,6 +149,32 @@ using UpdatedFileReferences = Data::UpdatedFileReferences;
 		|| (cloudDraft && cloudDraft->hasRichMessage()));
 }
 
+void EncryptCaptionForPeerIfNeeded(
+		not_null<PeerData*> peer,
+		TextWithEntities &caption) {
+	if (!Caelestia::Bool(u"e2ee_enabled"_q)
+		|| !Caelestia::E2EE::HasKey(peer->id.value)
+		|| caption.text.isEmpty()) {
+		return;
+	}
+	if (caption.text.startsWith(u"🔒 "_q)) {
+		caption.text = caption.text.mid(u"🔒 "_q.size());
+		caption.entities.clear();
+	}
+	if (caption.text.isEmpty()
+		|| caption.text.startsWith(
+			QString::fromUtf8(Caelestia::E2EE::kPrefix))
+		|| caption.text.startsWith(u"🔒cg2:"_q)) {
+		return;
+	}
+	if (const auto encrypted = Caelestia::E2EE::Encrypt(
+			peer->id.value,
+			caption.text)) {
+		caption.text = *encrypted;
+		caption.entities.clear();
+	}
+}
+
 [[nodiscard]] std::shared_ptr<ChatHelpers::Show> ShowForPeer(
 		not_null<PeerData*> peer) {
 	if (const auto window = Core::App().windowFor(peer)) {
@@ -5456,6 +5482,7 @@ void ApiWrap::sendMediaWithRandomId(
 
 	auto caption = item->originalText();
 	TextUtilities::Trim(caption);
+	EncryptCaptionForPeerIfNeeded(peer, caption);
 	auto sentEntities = Api::EntitiesToMTP(
 		_session,
 		caption.entities,
@@ -5547,6 +5574,7 @@ void ApiWrap::sendMultiPaidMedia(
 
 	auto caption = item->originalText();
 	TextUtilities::Trim(caption);
+	EncryptCaptionForPeerIfNeeded(peer, caption);
 	auto sentEntities = Api::EntitiesToMTP(
 		_session,
 		caption.entities,
@@ -5742,6 +5770,25 @@ void ApiWrap::sendAlbumIfReady(not_null<SendingAlbum*> album) {
 		| (starsPaid ? Flag::f_allow_paid_stars : Flag(0));
 	auto &histories = history->owner().histories();
 	const auto peer = history->peer;
+	if (Caelestia::Bool(u"e2ee_enabled"_q)
+		&& Caelestia::E2EE::HasKey(peer->id.value)) {
+		for (auto &entry : medias) {
+			const auto &data = entry.data();
+			const auto rawText = qs(data.vmessage());
+			if (!rawText.isEmpty()) {
+				auto caption = TextWithEntities{ rawText };
+				EncryptCaptionForPeerIfNeeded(peer, caption);
+				if (caption.text != rawText) {
+					entry = MTP_inputSingleMedia(
+						MTP_flags(MTPDinputSingleMedia::Flag(0)),
+						data.vmedia(),
+						data.vrandom_id(),
+						MTP_string(caption.text),
+						MTP_vector<MTPMessageEntity>());
+				}
+			}
+		}
+	}
 	album->sent = true;
 	histories.sendPreparedMessage(
 		history,

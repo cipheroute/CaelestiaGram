@@ -12,6 +12,7 @@ depends=(
   'abseil-cpp'
   'cairo'
   'ffmpeg'
+  'hicolor-icon-theme'
   'hunspell'
   'kcoreaddons'
   'libavif'
@@ -22,6 +23,10 @@ depends=(
   'libpipewire'
   'libsrtp'
   'libvpx'
+  'libxcomposite'
+  'libxdamage'
+  'libxrandr'
+  'libxtst'
   'lz4'
   'minizip'
   'openal'
@@ -32,9 +37,11 @@ depends=(
   'qrcodegencpp-cmake'
   'qt6-base'
   'qt6-declarative'
+  'qt6-imageformats'
   'qt6-svg'
   'qt6-wayland'
   'rnnoise'
+  'ttf-opensans'
   'xxhash'
   'zlib'
   'zstd'
@@ -54,6 +61,13 @@ package() {
     install -d "${pkgdir}/usr/lib/caelestiagram/lib"
     cp -a "${_src}/lib/." "${pkgdir}/usr/lib/caelestiagram/lib/"
   fi
+  if [ -d "${_src}/plugins" ]; then
+    install -d "${pkgdir}/usr/lib/caelestiagram/plugins"
+    cp -a "${_src}/plugins/." "${pkgdir}/usr/lib/caelestiagram/plugins/"
+  fi
+  if [ -f "${_src}/qt.conf" ]; then
+    install -Dm644 "${_src}/qt.conf" "${pkgdir}/usr/lib/caelestiagram/qt.conf"
+  fi
 
   install -dm755 "${pkgdir}/usr/bin"
   cat > "${pkgdir}/usr/bin/caelestia-gram" <<'EOF'
@@ -61,12 +75,19 @@ package() {
 if [ -d /usr/lib/caelestiagram/lib ]; then
   export LD_LIBRARY_PATH="/usr/lib/caelestiagram/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
+if [ -d /usr/lib/caelestiagram/plugins ]; then
+  export QT_PLUGIN_PATH="/usr/lib/caelestiagram/plugins"
+fi
 exec /usr/lib/caelestiagram/caelestia-gram "$@"
 EOF
   chmod 755 "${pkgdir}/usr/bin/caelestia-gram"
 
-  install -Dm644 "${_src}/caelestiagram.desktop" "${pkgdir}/usr/share/applications/caelestiagram.desktop"
-  install -Dm644 "${_src}/caelestiagram.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/caelestiagram.svg"
-  install -Dm644 "${_src}/caelestiagram.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/caelestiagram.png"
+  install -Dm644 "${_src}/caelestiagram.desktop" "${pkgdir}/usr/share/applications/io.github.cipheroute.CaelestiaGram.desktop"
+  sed -i \
+    -e 's|^Icon=.*|Icon=io.github.cipheroute.CaelestiaGram|' \
+    -e 's|^StartupWMClass=.*|StartupWMClass=io.github.cipheroute.CaelestiaGram|' \
+    "${pkgdir}/usr/share/applications/io.github.cipheroute.CaelestiaGram.desktop"
+  install -Dm644 "${_src}/caelestiagram.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/io.github.cipheroute.CaelestiaGram.svg"
+  install -Dm644 "${_src}/caelestiagram.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/io.github.cipheroute.CaelestiaGram.png"
   install -Dm644 "${_src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

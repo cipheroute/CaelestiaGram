@@ -3,6 +3,7 @@
 #include "base/flat_set.h"
 #include "base/unixtime.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_streamer.h"
 #include "calls/calls_instance.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
@@ -51,6 +52,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QSaveFile>
 #include <QtCore/QStandardPaths>
+#include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtCore/QUuid>
 #include <QtGui/QClipboard>
@@ -71,46 +73,89 @@ namespace {
 constexpr auto kMaxSearchResults = 50;
 constexpr auto kMaxDiffLines = 350;
 constexpr auto kFfmpegTimeoutMs = 20000;
+constexpr auto kDuckingTimeoutMs = 3000;
 
 struct DuckingState {
 	bool voiceOrRoundActive = false;
 	bool callActive = false;
 	bool ducked = false;
+	uint64 generation = 0;
 	std::unordered_map<QString, int> savedVolumes;
 };
+
+[[nodiscard]] QString SinkInputProperty(const QString &block, QStringView key) {
+	for (const auto &rawLine : block.split(u'\n')) {
+		const auto line = rawLine.trimmed();
+		if (!line.startsWith(key)) {
+			continue;
+		}
+		const auto rest = line.mid(key.size()).trimmed();
+		if (!rest.startsWith(u'=')) {
+			continue;
+		}
+		auto value = rest.mid(1).trimmed();
+		if (value.size() >= 2 && value.startsWith(u'"') && value.endsWith(u'"')) {
+			value = value.mid(1, value.size() - 2);
+		}
+		return value;
+	}
+	return {};
+}
+
+[[nodiscard]] bool ContainsSelfAppIdentity(const QString &value) {
+	return value.contains(u"caelestia-gram"_q, Qt::CaseInsensitive)
+		|| value.contains(u"caelestiagram"_q, Qt::CaseInsensitive)
+		|| value.contains(u"telegram"_q, Qt::CaseInsensitive);
+}
 
 [[nodiscard]] bool IsExcludedFromDucking(
 		const QString &block,
 		const QString &selfPid) {
-	const auto pidMarker1 = u"application.process.id = \""_q
-		+ selfPid
-		+ u"\""_q;
-	const auto pidMarker2 = u"pipewire.sec.pid = \""_q
-		+ selfPid
-		+ u"\""_q;
-	if (block.contains(pidMarker1)
-		|| block.contains(pidMarker2)
-		|| block.contains(u"caelestia-gram"_q, Qt::CaseInsensitive)
-		|| block.contains(u"caelestiagram"_q, Qt::CaseInsensitive)
-		|| block.contains(u"telegram"_q, Qt::CaseInsensitive)) {
+	const auto appProcPid = SinkInputProperty(block, u"application.process.id");
+	const auto pwSecPid = SinkInputProperty(block, u"pipewire.sec.pid");
+	if (appProcPid == selfPid || pwSecPid == selfPid) {
 		return true;
 	}
-	if (block.contains(u"media.role = \"Notification\""_q, Qt::CaseInsensitive)
-		|| block.contains(u"media.role = \"Event\""_q, Qt::CaseInsensitive)
-		|| block.contains(u"application.name = \"pw-play\""_q, Qt::CaseInsensitive)
-		|| block.contains(u"application.name = \"paplay\""_q, Qt::CaseInsensitive)
-		|| block.contains(u"application.name = \"canberra\""_q, Qt::CaseInsensitive)
+	const auto appBinary = SinkInputProperty(block, u"application.process.binary");
+	const auto appName = SinkInputProperty(block, u"application.name");
+	const auto appId = SinkInputProperty(block, u"application.id");
+	const auto portalAppId = SinkInputProperty(block, u"pipewire.access.portal.app_id");
+	const auto iconName = SinkInputProperty(block, u"application.icon_name");
+	if (ContainsSelfAppIdentity(appBinary)
+		|| ContainsSelfAppIdentity(appName)
+		|| ContainsSelfAppIdentity(appId)
+		|| ContainsSelfAppIdentity(portalAppId)
+		|| ContainsSelfAppIdentity(iconName)) {
+		return true;
+	}
+	const auto mediaRole = SinkInputProperty(block, u"media.role");
+	if (mediaRole.compare(u"Notification"_q, Qt::CaseInsensitive) == 0
+		|| mediaRole.compare(u"Event"_q, Qt::CaseInsensitive) == 0
+		|| appName.compare(u"pw-play"_q, Qt::CaseInsensitive) == 0
+		|| appName.compare(u"paplay"_q, Qt::CaseInsensitive) == 0
+		|| appName.compare(u"canberra"_q, Qt::CaseInsensitive) == 0
+		|| appBinary.compare(u"pw-play"_q, Qt::CaseInsensitive) == 0
+		|| appBinary.compare(u"paplay"_q, Qt::CaseInsensitive) == 0
 		|| block.contains(u"libcanberra"_q, Qt::CaseInsensitive)) {
 		return true;
 	}
-	if (block.contains(u"node.virtual = \"true\""_q, Qt::CaseInsensitive)
-		|| block.contains(u"node.loopback = \"true\""_q, Qt::CaseInsensitive)
-		|| block.contains(u"application.name = \"all\""_q, Qt::CaseInsensitive)
-		|| block.contains(u"media.name = \"all\""_q, Qt::CaseInsensitive)
-		|| block.contains(u"pw-loopback"_q, Qt::CaseInsensitive)
-		|| block.contains(u"loopback-"_q, Qt::CaseInsensitive)
-		|| block.contains(u"linuxsoundboard"_q, Qt::CaseInsensitive)
-		|| block.contains(u"easyeffects"_q, Qt::CaseInsensitive)) {
+	const auto nodeVirtual = SinkInputProperty(block, u"node.virtual");
+	const auto nodeLoopback = SinkInputProperty(block, u"node.loopback");
+	const auto mediaName = SinkInputProperty(block, u"media.name");
+	const auto nodeName = SinkInputProperty(block, u"node.name");
+	const auto isLoopbackIdentity = [&](const QString &v) {
+		return v.contains(u"pw-loopback"_q, Qt::CaseInsensitive)
+			|| v.contains(u"loopback-"_q, Qt::CaseInsensitive)
+			|| v.contains(u"linuxsoundboard"_q, Qt::CaseInsensitive)
+			|| v.contains(u"easyeffects"_q, Qt::CaseInsensitive);
+	};
+	if (nodeVirtual.compare(u"true"_q, Qt::CaseInsensitive) == 0
+		|| nodeLoopback.compare(u"true"_q, Qt::CaseInsensitive) == 0
+		|| appName.compare(u"all"_q, Qt::CaseInsensitive) == 0
+		|| mediaName.compare(u"all"_q, Qt::CaseInsensitive) == 0
+		|| isLoopbackIdentity(appBinary)
+		|| isLoopbackIdentity(appName)
+		|| isLoopbackIdentity(nodeName)) {
 		return true;
 	}
 	return false;
@@ -129,6 +174,7 @@ struct DuckingState {
 }
 
 void RestoreDuckedVolumes(const std::shared_ptr<DuckingState> &state) {
+	++state->generation;
 	for (const auto &[id, origPercent] : state->savedVolumes) {
 		QProcess::startDetached(
 			u"pactl"_q,
@@ -143,6 +189,7 @@ void ApplyAudioDucking(
 		const std::shared_ptr<DuckingState> &state,
 		int targetPercent) {
 	const auto clampedTarget = std::clamp(targetPercent, 0, 100);
+	const auto gen = ++state->generation;
 	const auto proc = new QProcess();
 	auto env = QProcessEnvironment::systemEnvironment();
 	env.insert(u"LC_ALL"_q, u"C"_q);
@@ -150,13 +197,33 @@ void ApplyAudioDucking(
 	proc->setProcessEnvironment(env);
 
 	const auto handled = std::make_shared<bool>(false);
+	const auto timeout = new QTimer(proc);
+	timeout->setSingleShot(true);
 	const auto selfPid = QString::number(QCoreApplication::applicationPid());
+	const auto cleanupProc = [=] {
+		proc->disconnect();
+		if (proc->state() != QProcess::NotRunning) {
+			QObject::connect(
+				proc,
+				&QProcess::finished,
+				proc,
+				&QObject::deleteLater);
+			proc->kill();
+			QTimer::singleShot(1000, proc, &QObject::deleteLater);
+		} else {
+			proc->deleteLater();
+		}
+	};
 	const auto finish = [=](int exitCode, QProcess::ExitStatus status) {
 		if (*handled) {
 			return;
 		}
 		*handled = true;
-		if (status == QProcess::NormalExit && exitCode == 0 && state->ducked) {
+		timeout->stop();
+		if (status == QProcess::NormalExit
+			&& exitCode == 0
+			&& state->ducked
+			&& gen == state->generation) {
 			const auto output = QString::fromUtf8(proc->readAllStandardOutput());
 			const auto blocks = output.split(u"Sink Input #"_q, Qt::SkipEmptyParts);
 			for (const auto &block : blocks) {
@@ -186,15 +253,23 @@ void ApplyAudioDucking(
 				}
 			}
 		}
-		proc->deleteLater();
+		cleanupProc();
 	};
+	QObject::connect(timeout, &QTimer::timeout, proc, [=] {
+		if (!*handled) {
+			*handled = true;
+			cleanupProc();
+		}
+	});
 	QObject::connect(proc, &QProcess::finished, finish);
 	QObject::connect(proc, &QProcess::errorOccurred, [=](QProcess::ProcessError) {
 		if (!*handled) {
 			*handled = true;
-			proc->deleteLater();
+			timeout->stop();
+			cleanupProc();
 		}
 	});
+	timeout->start(kDuckingTimeoutMs);
 	proc->start(u"pactl"_q, { u"list"_q, u"sink-inputs"_q });
 }
 
@@ -386,20 +461,35 @@ void SaveScratchpadRoot(const QJsonObject &root) {
 	return false;
 }
 
+[[nodiscard]] QString DisplayPeerName(not_null<const PeerData*> peer) {
+	if (Streamer::DemoMode()) {
+		return Streamer::DemoName(peer);
+	}
+	if (Streamer::HideNameOf(peer) || Streamer::ForPeer(peer).name) {
+		return Streamer::PlaceholderName();
+	}
+	return peer->name();
+}
+
 [[nodiscard]] std::vector<PeerData*> CollectRecentAndLoadedPeers(
 		not_null<Main::Session*> session) {
 	auto result = std::vector<PeerData*>();
 	base::flat_set<PeerId> seen;
+	const auto decoy = DecoyModeActive();
 	for (const auto row : *session->data().chatsList()->indexed()) {
 		if (const auto history = row->history()) {
 			const auto peer = history->peer;
-			if (!peer->name().isEmpty() && seen.insert(peer->id).second) {
+			if (!peer->name().isEmpty()
+				&& !(decoy && IsDecoyHiddenPeer(peer->id.value))
+				&& seen.insert(peer->id).second) {
 				result.push_back(peer.get());
 			}
 		}
 	}
 	const auto appendPeer = [&](not_null<PeerData*> peer) {
-		if (!peer->name().isEmpty() && seen.insert(peer->id).second) {
+		if (!peer->name().isEmpty()
+			&& !(decoy && IsDecoyHiddenPeer(peer->id.value))
+			&& seen.insert(peer->id).second) {
 			result.push_back(peer.get());
 		}
 	};
@@ -421,7 +511,7 @@ void PopulatePeerCsvChecklist(
 		const auto check = box->addRow(
 			object_ptr<Ui::Checkbox>(
 				box,
-				peer->name(),
+				DisplayPeerName(peer),
 				PeerInCsv(peersKey, peerId),
 				st::defaultBoxCheckbox),
 			st::boxRowPadding + QMargins(0, 4, 0, 4));
@@ -520,15 +610,16 @@ void StartInnovations() {
 void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 	const auto session = &controller->session();
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Умный поиск"_q));
+		box->setTitle(rpl::single(Loc(u"Умный поиск"_q, u"Smart search"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto queryField = box->addRow(
 			object_ptr<Ui::InputField>(
 				box,
 				st::defaultInputField,
-				rpl::single(
-					u"Запрос, /regex/, has:link, has:file, has:code"_q)),
+				rpl::single(Loc(
+					u"Запрос, /regex/, has:link, has:file, has:code"_q,
+					u"Query, /regex/, has:link, has:file, has:code"_q))),
 			st::boxRowPadding + QMargins(0, 0, 0, 6));
 		box->setFocusCallback([=] {
 			queryField->setFocusFast();
@@ -537,7 +628,9 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 		const auto layoutCheck = box->addRow(
 			object_ptr<Ui::Checkbox>(
 				box,
-				u"Учитывать раскладку (QWERTY↔ЙЦУКЕН)"_q,
+				Loc(
+					u"Учитывать раскладку (QWERTY↔ЙЦУКЕН)"_q,
+					u"Match switched layout (QWERTY↔ЙЦУКЕН)"_q),
 				true,
 				st::defaultBoxCheckbox),
 			st::boxRowPadding + QMargins(0, 2, 0, 4));
@@ -545,7 +638,9 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 		const auto switchBtn = box->addRow(
 			object_ptr<Ui::SettingsButton>(
 				box,
-				rpl::single(u"Переключить раскладку текста"_q),
+				rpl::single(Loc(
+					u"Переключить раскладку текста"_q,
+					u"Switch keyboard layout"_q)),
 				st::settingsButtonNoIcon),
 			QMargins());
 		switchBtn->setClickedCallback([=] {
@@ -568,8 +663,9 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 				resultsWrap->add(
 					object_ptr<Ui::FlatLabel>(
 						resultsWrap,
-						rpl::single(
-							u"Введите текст, /regex/ или фильтры has:link / has:file / has:code"_q),
+						rpl::single(Loc(
+							u"Введите текст, /regex/ или фильтры has:link / has:file / has:code"_q,
+							u"Enter text, /regex/ or filters has:link / has:file / has:code"_q)),
 						st::boxLabel),
 					st::boxRowPadding);
 				return;
@@ -612,14 +708,19 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 
 			auto histories = std::vector<not_null<History*>>();
 			base::flat_set<not_null<History*>> seenHistories;
+			const auto decoy = DecoyModeActive();
 			for (const auto row : *session->data().chatsList()->indexed()) {
 				if (const auto h = row->history()) {
-					if (seenHistories.insert(h).second) {
+					if (!(decoy && IsDecoyHiddenPeer(h->peer->id.value))
+						&& seenHistories.insert(h).second) {
 						histories.push_back(h);
 					}
 				}
 			}
 			const auto collectPeer = [&](not_null<PeerData*> peer) {
+				if (decoy && IsDecoyHiddenPeer(peer->id.value)) {
+					return;
+				}
 				if (const auto h = session->data().historyLoaded(peer)) {
 					if (seenHistories.insert(h).second) {
 						histories.push_back(h);
@@ -632,10 +733,17 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 				collectPeer(ch);
 			});
 
+			const auto demo = Streamer::DemoMode();
 			auto found = 0;
 			for (const auto history : histories) {
 				if (found >= kMaxSearchResults) {
 					break;
+				}
+				const auto peer = history->peer;
+				const auto hideText = !demo
+					&& (Streamer::HideTextOf(peer) || Streamer::ForPeer(peer).text);
+				if (hideText && !textQuery.isEmpty()) {
+					continue;
 				}
 				for (auto bi = history->blocks.rbegin();
 					bi != history->blocks.rend() && found < kMaxSearchResults;
@@ -657,7 +765,9 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 						if (wantCode && !ItemHasCode(item)) {
 							continue;
 						}
-						const auto &plain = item->originalText().text;
+						const auto &plain = demo
+							? Streamer::DemoMessageText(uint64(item->id.bare), 140)
+							: item->originalText().text;
 						if (!textQuery.isEmpty()) {
 							if (regex) {
 								if (!regex->match(plain).hasMatch()) {
@@ -676,7 +786,7 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 								}
 							}
 						}
-						const auto peer = history->peer;
+						const auto peerTitle = DisplayPeerName(peer);
 						const auto msgId = item->id;
 						const auto dateStr = QLocale().toString(
 							base::unixtime::parse(item->date()),
@@ -684,14 +794,14 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 						const auto btn = resultsWrap->add(
 							object_ptr<Ui::SettingsButton>(
 								resultsWrap,
-								rpl::single(peer->name()),
+								rpl::single(peerTitle),
 								st::settingsButtonNoIcon),
 							QMargins());
 						Settings::CreateRightLabel(
 							btn,
 							rpl::single(dateStr),
 							st::settingsButtonNoIcon,
-							rpl::single(peer->name()));
+							rpl::single(peerTitle));
 						btn->setClickedCallback([=] {
 							box->closeBox();
 							controller->showPeerHistory(
@@ -699,9 +809,13 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 								Window::SectionShow::Way::ClearStack,
 								msgId);
 						});
-						auto preview = plain.simplified();
+						auto preview = hideText
+							? Loc(
+								u"[Скрыто в режиме стримера]"_q,
+								u"[Hidden in streamer mode]"_q)
+							: plain.simplified();
 						if (preview.isEmpty()) {
-							preview = u"[Медиа]"_q;
+							preview = Loc(u"[Медиа]"_q, u"[Media]"_q);
 						} else if (preview.size() > 140) {
 							preview = preview.left(137) + u"..."_q;
 						}
@@ -720,7 +834,9 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 				resultsWrap->add(
 					object_ptr<Ui::FlatLabel>(
 						resultsWrap,
-						rpl::single(u"Ничего не найдено среди загруженных сообщений."_q),
+						rpl::single(Loc(
+							u"Ничего не найдено среди загруженных сообщений."_q,
+							u"Nothing found in loaded messages."_q)),
 						st::boxLabel),
 					st::boxRowPadding);
 			}
@@ -731,7 +847,9 @@ void ShowSmartSearchBox(not_null<Window::SessionController*> controller) {
 		) | rpl::on_next([=](bool) { runSearch(); }, layoutCheck->lifetime());
 		runSearch();
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -753,7 +871,7 @@ void PinMessageToScratchpad(
 	pinObj.insert(u"msgId"_q, idVal);
 	auto cleanPreview = preview.simplified();
 	if (cleanPreview.isEmpty()) {
-		cleanPreview = u"[Сообщение]"_q;
+		cleanPreview = Loc(u"[Сообщение]"_q, u"[Message]"_q);
 	} else if (cleanPreview.size() > 140) {
 		cleanPreview = cleanPreview.left(137) + u"..."_q;
 	}
@@ -767,10 +885,14 @@ void PinMessageToScratchpad(
 void ShowScratchpadBox(
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer) {
+	if (DecoyModeActive() && IsDecoyHiddenPeer(peer->id.value)) {
+		return;
+	}
 	const auto peerId = peer->id.value;
 	const auto key = QString::number(peerId);
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Блокнот: "_q + peer->name()));
+		box->setTitle(rpl::single(
+			Loc(u"Блокнот: "_q, u"Scratchpad: "_q) + DisplayPeerName(peer)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto root0 = LoadScratchpadRoot();
@@ -781,7 +903,7 @@ void ShowScratchpadBox(
 				box,
 				st::defaultInputField,
 				Ui::InputField::Mode::MultiLine,
-				rpl::single(u"Заметки по чату..."_q),
+				rpl::single(Loc(u"Заметки по чату..."_q, u"Chat notes..."_q)),
 				entry0.value(u"notes"_q).toString()),
 			st::boxRowPadding);
 
@@ -799,7 +921,7 @@ void ShowScratchpadBox(
 		box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
-				rpl::single(u"Задачи"_q),
+				rpl::single(Loc(u"Задачи"_q, u"Tasks"_q)),
 				st::boxTitle),
 			st::boxRowPadding + QMargins(0, 0, 0, 4));
 
@@ -811,18 +933,17 @@ void ShowScratchpadBox(
 			object_ptr<Ui::InputField>(
 				box,
 				st::defaultInputField,
-				rpl::single(u"Новая задача..."_q)),
+				rpl::single(Loc(u"Новая задача..."_q, u"New task..."_q))),
 			st::boxRowPadding + QMargins(0, 4, 0, 4));
 
 		const auto addTaskBtn = box->addRow(
 			object_ptr<Ui::SettingsButton>(
 				box,
-				rpl::single(u"+ Добавить задачу"_q),
+				rpl::single(Loc(u"+ Добавить задачу"_q, u"+ Add task"_q)),
 				st::settingsButtonNoIcon),
 			QMargins());
 
-		const auto rebuildTasks = std::make_shared<Fn<void()>>();
-		*rebuildTasks = [=] {
+		const auto rebuildTasks = [=] {
 			while (tasksWrap->count() > 0) {
 				delete tasksWrap->widgetAt(0);
 			}
@@ -855,7 +976,7 @@ void ShowScratchpadBox(
 				}, check->lifetime());
 			}
 		};
-		(*rebuildTasks)();
+		rebuildTasks();
 
 		addTaskBtn->setClickedCallback([=] {
 			const auto txt = newTaskField->getLastText().trimmed();
@@ -873,13 +994,15 @@ void ShowScratchpadBox(
 			r.insert(key, e);
 			SaveScratchpadRoot(r);
 			newTaskField->setText(QString());
-			(*rebuildTasks)();
+			rebuildTasks();
 		});
 
 		const auto clearDoneBtn = box->addRow(
 			object_ptr<Ui::SettingsButton>(
 				box,
-				rpl::single(u"Удалить выполненные задачи"_q),
+				rpl::single(Loc(
+					u"Удалить выполненные задачи"_q,
+					u"Remove completed tasks"_q)),
 				st::settingsButtonNoIcon),
 			QMargins());
 		clearDoneBtn->setClickedCallback([=] {
@@ -895,7 +1018,7 @@ void ShowScratchpadBox(
 			e.insert(u"tasks"_q, kept);
 			r.insert(key, e);
 			SaveScratchpadRoot(r);
-			(*rebuildTasks)();
+			rebuildTasks();
 		});
 
 		Ui::AddDivider(box->verticalLayout());
@@ -904,7 +1027,9 @@ void ShowScratchpadBox(
 		box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
-				rpl::single(u"Закреплённые сообщения"_q),
+				rpl::single(Loc(
+					u"Закреплённые сообщения"_q,
+					u"Pinned messages"_q)),
 				st::boxTitle),
 			st::boxRowPadding + QMargins(0, 0, 0, 4));
 
@@ -912,8 +1037,7 @@ void ShowScratchpadBox(
 			object_ptr<Ui::VerticalLayout>(box),
 			QMargins());
 
-		const auto rebuildPins = std::make_shared<Fn<void()>>();
-		*rebuildPins = [=] {
+		const auto rebuildPins = [=] {
 			while (pinsWrap->count() > 0) {
 				delete pinsWrap->widgetAt(0);
 			}
@@ -924,7 +1048,9 @@ void ShowScratchpadBox(
 				pinsWrap->add(
 					object_ptr<Ui::FlatLabel>(
 						pinsWrap,
-						rpl::single(u"Нет закреплённых сообщений."_q),
+						rpl::single(Loc(
+							u"Нет закреплённых сообщений."_q,
+							u"No pinned messages."_q)),
 						st::boxLabel),
 					st::boxRowPadding);
 				return;
@@ -948,12 +1074,14 @@ void ShowScratchpadBox(
 				});
 			}
 		};
-		(*rebuildPins)();
+		rebuildPins();
 
 		const auto clearPinsBtn = box->addRow(
 			object_ptr<Ui::SettingsButton>(
 				box,
-				rpl::single(u"Очистить закреплённые"_q),
+				rpl::single(Loc(
+					u"Очистить закреплённые"_q,
+					u"Clear pinned"_q)),
 				st::settingsButtonNoIcon),
 			QMargins());
 		clearPinsBtn->setClickedCallback([=] {
@@ -962,10 +1090,12 @@ void ShowScratchpadBox(
 			e.insert(u"pins"_q, QJsonArray());
 			r.insert(key, e);
 			SaveScratchpadRoot(r);
-			(*rebuildPins)();
+			rebuildPins();
 		});
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -994,14 +1124,18 @@ void ShowCodeDiffBox(
 		: QString();
 
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Код / Diff / Инспектор"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Код / Diff / Инспектор"_q,
+			u"Code / Diff / Inspector"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		if (prevItem) {
 			box->addRow(
 				object_ptr<Ui::FlatLabel>(
 					box,
-					rpl::single(u"Сравнение с предыдущим кодом в чате:"_q),
+					rpl::single(Loc(
+						u"Сравнение с предыдущим кодом в чате:"_q,
+						u"Comparison with previous code in chat:"_q)),
 					st::boxTitle),
 				st::boxRowPadding + QMargins(0, 0, 0, 4));
 			const auto diffText = BuildLineDiff(prevCode, curCode);
@@ -1016,7 +1150,9 @@ void ShowCodeDiffBox(
 			box->addRow(
 				object_ptr<Ui::FlatLabel>(
 					box,
-					rpl::single(u"Предыдущий блок кода в загруженной истории не найден."_q),
+					rpl::single(Loc(
+						u"Предыдущий блок кода в загруженной истории не найден."_q,
+						u"No previous code block found in loaded history."_q)),
 					st::boxLabel),
 				st::boxRowPadding + QMargins(0, 0, 0, 8));
 		}
@@ -1027,7 +1163,9 @@ void ShowCodeDiffBox(
 			box->addRow(
 				object_ptr<Ui::FlatLabel>(
 					box,
-					rpl::single(u"Форматированный JSON:"_q),
+					rpl::single(Loc(
+						u"Форматированный JSON:"_q,
+						u"Formatted JSON:"_q)),
 					st::boxTitle),
 				st::boxRowPadding + QMargins(0, 0, 0, 4));
 			const auto jsonLabel = box->addRow(
@@ -1041,12 +1179,14 @@ void ShowCodeDiffBox(
 			const auto copyJsonBtn = box->addRow(
 				object_ptr<Ui::SettingsButton>(
 					box,
-					rpl::single(u"Копировать форматированный JSON"_q),
+					rpl::single(Loc(
+						u"Копировать форматированный JSON"_q,
+						u"Copy formatted JSON"_q)),
 					st::settingsButtonNoIcon),
 				QMargins());
 			copyJsonBtn->setClickedCallback([=] {
 				QGuiApplication::clipboard()->setText(prettyJson);
-				controller->showToast(u"JSON скопирован"_q);
+				controller->showToast(Loc(u"JSON скопирован"_q, u"JSON copied"_q));
 			});
 		}
 
@@ -1056,7 +1196,9 @@ void ShowCodeDiffBox(
 			const auto mermaidBtn = box->addRow(
 				object_ptr<Ui::SettingsButton>(
 					box,
-					rpl::single(u"Открыть диаграмму (mermaid.ink)"_q),
+					rpl::single(Loc(
+						u"Открыть диаграмму (mermaid.ink)"_q,
+						u"Open diagram (mermaid.ink)"_q)),
 					st::settingsButtonNoIcon),
 				QMargins());
 			mermaidBtn->setClickedCallback([=] {
@@ -1067,15 +1209,19 @@ void ShowCodeDiffBox(
 		const auto copyCodeBtn = box->addRow(
 			object_ptr<Ui::SettingsButton>(
 				box,
-				rpl::single(u"Копировать исходный код"_q),
+				rpl::single(Loc(
+					u"Копировать исходный код"_q,
+					u"Copy source code"_q)),
 				st::settingsButtonNoIcon),
 			QMargins());
 		copyCodeBtn->setClickedCallback([=] {
 			QGuiApplication::clipboard()->setText(curCode);
-			controller->showToast(u"Код скопирован"_q);
+			controller->showToast(Loc(u"Код скопирован"_q, u"Code copied"_q));
 		});
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -1084,6 +1230,9 @@ void ShowSplitViewBox(
 		PeerData *preferredPeer) {
 	const auto inWindow = Bool(u"split_view_in_window"_q, true);
 	if (preferredPeer) {
+		if (DecoyModeActive() && IsDecoyHiddenPeer(preferredPeer->id.value)) {
+			return;
+		}
 		if (inWindow) {
 			controller->content()->showCaelestiaSplitChat(
 				preferredPeer->owner().history(preferredPeer));
@@ -1095,14 +1244,16 @@ void ShowSplitViewBox(
 	const auto session = &controller->session();
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(rpl::single(inWindow
-			? u"Разделённый просмотр чата"_q
-			: u"Открыть чат в отдельном окне"_q));
+			? Loc(u"Разделённый просмотр чата"_q, u"Split chat view"_q)
+			: Loc(u"Открыть чат в отдельном окне"_q, u"Open chat in separate window"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto separateWindowCheck = box->addRow(
 			object_ptr<Ui::Checkbox>(
 				box,
-				u"Открыть в отдельном окне"_q,
+				Loc(
+					u"Открыть в отдельном окне"_q,
+					u"Open in separate window"_q),
 				!inWindow,
 				st::defaultBoxCheckbox),
 			st::boxRowPadding + QMargins(0, 4, 0, 8));
@@ -1115,7 +1266,9 @@ void ShowSplitViewBox(
 			box->addRow(
 				object_ptr<Ui::FlatLabel>(
 					box,
-					rpl::single(u"Нет доступных диалогов."_q),
+					rpl::single(Loc(
+						u"Нет доступных диалогов."_q,
+						u"No available chats."_q)),
 					st::boxLabel),
 				st::boxRowPadding);
 		} else {
@@ -1123,7 +1276,7 @@ void ShowSplitViewBox(
 				const auto btn = box->addRow(
 					object_ptr<Ui::SettingsButton>(
 						box,
-						rpl::single(peer->name()),
+						rpl::single(DisplayPeerName(peer)),
 						st::settingsButtonNoIcon),
 					QMargins());
 				btn->setClickedCallback([=] {
@@ -1139,7 +1292,9 @@ void ShowSplitViewBox(
 			}
 		}
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -1152,7 +1307,9 @@ std::optional<QString> CheckSuspiciousUrl(const QString &url) {
 	if (url.contains(u"xn--"_q, Qt::CaseInsensitive)
 		|| host.contains(u"xn--"_q, Qt::CaseInsensitive)
 		|| encodedUrl.contains(u"xn--"_q, Qt::CaseInsensitive)) {
-		return u"Обнаружен Punycode (xn--) — возможна подмена домена (IDN-фишинг)."_q;
+		return Loc(
+			u"Обнаружен Punycode (xn--) — возможна подмена домена (IDN-фишинг)."_q,
+			u"Punycode (xn--) detected — possible spoofed domain (IDN phishing)."_q);
 	}
 
 	auto hasLatin = false;
@@ -1166,7 +1323,9 @@ std::optional<QString> CheckSuspiciousUrl(const QString &url) {
 		}
 	}
 	if (hasLatin && hasCyrillic) {
-		return u"В домене смешаны латиница и кириллица (homograph-атака)."_q;
+		return Loc(
+			u"В домене смешаны латиница и кириллица (homograph-атака)."_q,
+			u"Domain mixes Latin and Cyrillic characters (homograph attack)."_q);
 	}
 
 	static const QStringList kShorteners = {
@@ -1181,9 +1340,9 @@ std::optional<QString> CheckSuspiciousUrl(const QString &url) {
 	};
 	for (const auto &shortener : kShorteners) {
 		if (host == shortener || host.endsWith(u'.' + shortener)) {
-			return u"Сокращённая ссылка ("_q
-				+ host
-				+ u") скрывает конечный адрес."_q;
+			return Loc(
+				u"Сокращённая ссылка (%1) скрывает конечный адрес."_q,
+				u"Shortened URL (%1) hides the destination address."_q).arg(host);
 		}
 	}
 
@@ -1196,7 +1355,9 @@ void ShowPhishingWarningBox(
 		const QString &reason,
 		Fn<void()> openAnyway) {
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Подозрительная ссылка"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Подозрительная ссылка"_q,
+			u"Suspicious link"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		box->addRow(
@@ -1226,11 +1387,15 @@ void ShowPhishingWarningBox(
 		const auto checkBtn = box->addRow(
 			object_ptr<Ui::SettingsButton>(
 				box,
-				rpl::single(u"Проверить редирект (HEAD)"_q),
+				rpl::single(Loc(
+					u"Проверить редирект (HEAD)"_q,
+					u"Check redirect (HEAD)"_q)),
 				st::settingsButtonNoIcon),
 			QMargins());
 		checkBtn->setClickedCallback([=] {
-			statusLabel->setText(u"Проверка редиректа..."_q);
+			statusLabel->setText(Loc(
+				u"Проверка редиректа..."_q,
+				u"Checking redirect..."_q));
 			QNetworkRequest req(QUrl::fromUserInput(url));
 			req.setAttribute(
 				QNetworkRequest::RedirectPolicyAttribute,
@@ -1243,7 +1408,8 @@ void ShowPhishingWarningBox(
 					QNetworkRequest::RedirectionTargetAttribute).toUrl();
 				if (reply->error() != QNetworkReply::NoError && code == 0) {
 					statusLabel->setText(
-						u"Ошибка проверки: "_q + reply->errorString());
+						Loc(u"Ошибка проверки: "_q, u"Check error: "_q)
+						+ reply->errorString());
 				} else if (!target.isEmpty()) {
 					const auto resolved = reply->url().resolved(target);
 					statusLabel->setText(
@@ -1255,68 +1421,96 @@ void ShowPhishingWarningBox(
 					statusLabel->setText(
 						u"HTTP "_q
 						+ QString::number(code)
-						+ u" (редирект не обнаружен)"_q);
+						+ Loc(
+							u" (редирект не обнаружен)"_q,
+							u" (no redirect detected)"_q));
 				}
 				reply->deleteLater();
 			});
 		});
 
-		box->addButton(rpl::single(u"Всё равно открыть"_q), [=] {
-			box->closeBox();
-			if (openAnyway) {
-				openAnyway();
-			}
-		});
-		box->addButton(rpl::single(u"Отмена"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Всё равно открыть"_q, u"Open anyway"_q)),
+			[=] {
+				box->closeBox();
+				if (openAnyway) {
+					openAnyway();
+				}
+			});
+		box->addButton(
+			rpl::single(Loc(u"Отмена"_q, u"Cancel"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
 void ShowDecoySettingsBox(not_null<Window::SessionController*> controller) {
+	if (DecoyModeActive()) {
+		controller->showToast(Loc(
+			u"Настройки ложного код-пароля недоступны в этом режиме."_q,
+			u"Decoy passcode settings are unavailable in this mode."_q));
+		return;
+	}
 	const auto session = &controller->session();
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Ложный код-пароль (Decoy Mode)"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Ложный код-пароль (Decoy Mode)"_q,
+			u"Decoy passcode (Decoy Mode)"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto passField = box->addRow(
 			object_ptr<Ui::InputField>(
 				box,
 				st::defaultInputField,
-				rpl::single(u"Новый ложный код-пароль..."_q)),
+				rpl::single(Loc(
+					u"Новый ложный код-пароль..."_q,
+					u"New decoy passcode..."_q))),
 			st::boxRowPadding + QMargins(0, 0, 0, 6));
 
 		const auto setPassBtn = box->addRow(
 			object_ptr<Ui::SettingsButton>(
 				box,
-				rpl::single(u"Установить ложный код-пароль"_q),
+				rpl::single(Loc(
+					u"Установить ложный код-пароль"_q,
+					u"Set decoy passcode"_q)),
 				st::settingsButtonNoIcon),
 			QMargins());
 		setPassBtn->setClickedCallback([=] {
 			const auto code = passField->getLastText().trimmed();
 			if (code.isEmpty()) {
-				controller->showToast(u"Введите непустой код-пароль"_q);
+				controller->showToast(Loc(
+					u"Введите непустой код-пароль"_q,
+					u"Enter a non-empty passcode"_q));
 				return;
 			}
 			SetDecoyPasscode(code);
 			passField->setText(QString());
-			controller->showToast(u"Ложный код-пароль сохранён"_q);
+			controller->showToast(Loc(
+				u"Ложный код-пароль сохранён"_q,
+				u"Decoy passcode saved"_q));
 		});
 
 		const auto clearPassBtn = box->addRow(
 			object_ptr<Ui::SettingsButton>(
 				box,
-				rpl::single(u"Сбросить ложный код-пароль"_q),
+				rpl::single(Loc(
+					u"Сбросить ложный код-пароль"_q,
+					u"Clear decoy passcode"_q)),
 				st::settingsButtonNoIcon),
 			QMargins());
 		clearPassBtn->setClickedCallback([=] {
 			SetDecoyPasscode(QString());
 			SetDecoyModeActive(false);
-			controller->showToast(u"Ложный код-пароль удалён"_q);
+			controller->showToast(Loc(
+				u"Ложный код-пароль удалён"_q,
+				u"Decoy passcode removed"_q));
 		});
 
 		const auto activeCheck = box->addRow(
 			object_ptr<Ui::Checkbox>(
 				box,
-				u"Decoy Mode активен сейчас"_q,
+				Loc(
+					u"Decoy Mode активен сейчас"_q,
+					u"Decoy Mode active now"_q),
 				DecoyModeActive(),
 				st::defaultBoxCheckbox),
 			st::boxRowPadding + QMargins(0, 4, 0, 4));
@@ -1330,27 +1524,35 @@ void ShowDecoySettingsBox(not_null<Window::SessionController*> controller) {
 		box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
-				rpl::single(u"Чаты, скрываемые в Decoy Mode:"_q),
+				rpl::single(Loc(
+					u"Чаты, скрываемые в Decoy Mode:"_q,
+					u"Chats hidden in Decoy Mode:"_q)),
 				st::boxTitle),
 			st::boxRowPadding + QMargins(0, 0, 0, 4));
 
 		PopulatePeerCsvChecklist(box, session, u"decoy_hidden_peers"_q);
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
 void ShowRulesBox(not_null<Window::SessionController*> controller) {
 	const auto session = &controller->session();
 	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"Правила и автоответчик"_q));
+		box->setTitle(rpl::single(Loc(
+			u"Правила и автоответчик"_q,
+			u"Rules & auto-reply"_q)));
 		box->setWidth(st::boxWideWidth);
 
 		const auto keywordsField = box->addRow(
 			object_ptr<Ui::InputField>(
 				box,
 				st::defaultInputField,
-				rpl::single(u"Ключевые слова через запятую..."_q),
+				rpl::single(Loc(
+					u"Ключевые слова через запятую..."_q,
+					u"Comma-separated keywords..."_q)),
 				String(u"rules_keywords"_q)),
 			st::boxRowPadding + QMargins(0, 0, 0, 6));
 		keywordsField->changes() | rpl::on_next([=] {
@@ -1362,7 +1564,9 @@ void ShowRulesBox(not_null<Window::SessionController*> controller) {
 		const auto autoReplyCheck = box->addRow(
 			object_ptr<Ui::Checkbox>(
 				box,
-				u"Автоответ при срабатывании правила"_q,
+				Loc(
+					u"Автоответ при срабатывании правила"_q,
+					u"Auto-reply when a rule matches"_q),
 				Bool(u"rules_auto_reply"_q),
 				st::defaultBoxCheckbox),
 			st::boxRowPadding + QMargins(0, 4, 0, 4));
@@ -1375,7 +1579,9 @@ void ShowRulesBox(not_null<Window::SessionController*> controller) {
 				box,
 				st::defaultInputField,
 				Ui::InputField::Mode::MultiLine,
-				rpl::single(u"Текст автоответа..."_q),
+				rpl::single(Loc(
+					u"Текст автоответа..."_q,
+					u"Auto-reply message..."_q)),
 				String(u"rules_auto_reply_text"_q)),
 			st::boxRowPadding + QMargins(0, 4, 0, 6));
 		replyTextField->changes() | rpl::on_next([=] {
@@ -1390,13 +1596,17 @@ void ShowRulesBox(not_null<Window::SessionController*> controller) {
 		box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
-				rpl::single(u"VIP-чаты (правило срабатывает всегда):"_q),
+				rpl::single(Loc(
+					u"VIP-чаты (правило срабатывает всегда):"_q,
+					u"VIP chats (rule always matches):"_q)),
 				st::boxTitle),
 			st::boxRowPadding + QMargins(0, 0, 0, 4));
 
 		PopulatePeerCsvChecklist(box, session, u"rules_vip_peers"_q);
 
-		box->addButton(rpl::single(u"Закрыть"_q), [=] { box->closeBox(); });
+		box->addButton(
+			rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+			[=] { box->closeBox(); });
 	}));
 }
 
@@ -1466,7 +1676,7 @@ QString MaybeConvertMediaWithFfmpeg(const QString &sourcePath) {
 		+ u"."_q
 		+ outExt;
 
-	QStringList args = { u"-y"_q, u"-i"_q, sourcePath };
+	QStringList args = { u"-y"_q, u"-nostdin"_q, u"-i"_q, sourcePath };
 	args.append(codecArgs);
 	args.append(outPath);
 
@@ -1475,13 +1685,16 @@ QString MaybeConvertMediaWithFfmpeg(const QString &sourcePath) {
 	if (!proc.waitForFinished(kFfmpegTimeoutMs)) {
 		proc.kill();
 		proc.waitForFinished(1000);
+		QFile::remove(outPath);
 		return sourcePath;
 	}
 	if (proc.exitStatus() == QProcess::NormalExit
 		&& proc.exitCode() == 0
-		&& QFileInfo::exists(outPath)) {
+		&& QFileInfo::exists(outPath)
+		&& QFileInfo(outPath).size() > 0) {
 		return outPath;
 	}
+	QFile::remove(outPath);
 	return sourcePath;
 }
 

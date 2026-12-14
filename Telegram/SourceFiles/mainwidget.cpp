@@ -116,6 +116,7 @@ namespace {
 
 struct DialogsNarrowAnimState {
 	bool narrowMorphAnim = false;
+	bool draggingSplitter = false;
 	int targetWidth = 0;
 	int lastWindowWidth = 0;
 };
@@ -152,8 +153,18 @@ void AttachFloatingCard(
 	}
 	const auto shouldBeVisible = [parent = widget.get()] {
 		return Caelestia::ThemeManager::Instance().floatingPanels()
+			&& (parent->x() > 0)
 			&& (parent->y() > 0);
 	};
+	base::install_event_filter(overlay, widget, [=](not_null<QEvent*> e) {
+		const auto type = e->type();
+		if ((type == QEvent::Move || type == QEvent::Resize)
+			&& !shouldBeVisible()
+			&& overlay->isVisible()) {
+			overlay->hide();
+		}
+		return base::EventFilterResult::Continue;
+	});
 	base::install_event_filter(overlay, overlay, [=](not_null<QEvent*> e) {
 		const auto type = e->type();
 		if (type == QEvent::ShowToParent || type == QEvent::Show) {
@@ -434,6 +445,13 @@ MainWidget::MainWidget(
 	Caelestia::ThemeManager::Instance().layoutChanges(
 	) | rpl::on_next([=] {
 		updateControlsGeometry();
+		update();
+	}, lifetime());
+
+	rpl::merge(
+		style::PaletteChanged(),
+		Caelestia::ThemeManager::Instance().schemeChanges() | rpl::to_empty
+	) | rpl::on_next([=] {
 		update();
 	}, lifetime());
 
@@ -2213,11 +2231,14 @@ void MainWidget::showNewSection(
 		&& (!isOneColumn() || isMainSectionShown()))
 		? _caelestiaTabs->desiredHeight()
 		: 0;
+	const auto tabsGap = (floating && tabsHeight > 0)
+		? std::min(gap, tabsHeight)
+		: 0;
 	auto newMainGeometry = QRect(
 		_history->x(),
-		mainSectionTop + gap + tabsHeight,
+		mainSectionTop + gap + tabsHeight + tabsGap,
 		_history->width(),
-		std::max(0, height() - mainSectionTop - tabsHeight - 2 * gap));
+		std::max(0, height() - mainSectionTop - tabsHeight - tabsGap - 2 * gap));
 	auto newMainSection = newThirdSection
 		? nullptr
 		: memento->createWidget(
@@ -2916,6 +2937,7 @@ void MainWidget::updateControlsGeometry() {
 				280,
 				anim::expressiveSpatial);
 		} else if (animState.narrowMorphAnim
+			&& !animState.draggingSplitter
 			&& canAnimate
 			&& (_dialogsWidth != animState.targetWidth)) {
 			animState.targetWidth = _dialogsWidth;
@@ -2926,6 +2948,7 @@ void MainWidget::updateControlsGeometry() {
 				200,
 				anim::transition(anim::emphasizedDecelerate));
 		} else if (canAnimate
+			&& !animState.draggingSplitter
 			&& (prevTargetWidth > 0)
 			&& (_dialogsWidth > 0)
 			&& (_dialogsWidth != prevTargetWidth)
@@ -2940,9 +2963,14 @@ void MainWidget::updateControlsGeometry() {
 				200,
 				anim::transition(anim::emphasizedDecelerate));
 		} else {
-			if (_controller->columns().dialogsWidthRatio(nochat) > 0
-				&& !animState.narrowMorphAnim) {
+			if ((animState.draggingSplitter
+					&& !crossedNarrowWide
+					&& (_dialogsWidth != animState.targetWidth))
+				|| ((animState.draggingSplitter
+						|| _controller->columns().dialogsWidthRatio(nochat) > 0)
+					&& !animState.narrowMorphAnim)) {
 				_a_dialogsWidth.stop();
+				animState.narrowMorphAnim = false;
 			}
 			if (!_a_dialogsWidth.animating()) {
 				animState.narrowMorphAnim = false;
@@ -3115,6 +3143,9 @@ void MainWidget::updateControlsGeometry() {
 		const auto tabsHeight = _caelestiaTabs
 			? _caelestiaTabs->desiredHeight()
 			: 0;
+		const auto tabsGap = (floating && tabsHeight > 0)
+			? std::min(gap, tabsHeight)
+			: 0;
 		if (_caelestiaTabs) {
 			if (tabsHeight > 0) {
 				_caelestiaTabs->setGeometryToLeft(
@@ -3129,9 +3160,9 @@ void MainWidget::updateControlsGeometry() {
 		}
 		_history->setGeometryWithTopMoved(QRect(
 			historyLeft,
-			mainSectionTop + gap + tabsHeight,
+			mainSectionTop + gap + tabsHeight + tabsGap,
 			mainSectionWidth,
-			std::max(0, height() - mainSectionTop - tabsHeight - 2 * gap)
+			std::max(0, height() - mainSectionTop - tabsHeight - tabsGap - 2 * gap)
 		), _contentScrollAddToY);
 		if (_hider) {
 			_hider->setGeometryToLeft(
@@ -3149,11 +3180,14 @@ void MainWidget::updateControlsGeometry() {
 			&& (!isOneColumn() || isMainSectionShown()))
 			? _caelestiaTabs->desiredHeight()
 			: 0;
+		const auto tabsGap = (floating && tabsHeight > 0)
+			? std::min(gap, tabsHeight)
+			: 0;
 		const auto mainSectionGeometry = QRect(
 			_history->x(),
-			mainSectionTop + gap + tabsHeight,
+			mainSectionTop + gap + tabsHeight + tabsGap,
 			_history->width(),
-			std::max(0, height() - mainSectionTop - tabsHeight - 2 * gap));
+			std::max(0, height() - mainSectionTop - tabsHeight - tabsGap - 2 * gap));
 		_mainSection->setGeometryWithTopMoved(
 			mainSectionGeometry,
 			_contentScrollAddToY);
@@ -3240,6 +3274,7 @@ void MainWidget::ensureFirstColumnResizeAreaCreated() {
 		return;
 	}
 	auto moveLeftCallback = [=](int globalLeft) {
+		sDialogsNarrowAnim()[this].draggingSplitter = true;
 		const auto newWidth = globalLeft - mapToGlobal(QPoint(0, 0)).x();
 		const auto newRatio = (newWidth < st::columnMinimalWidthLeft / 2)
 			? 0.
@@ -3248,6 +3283,10 @@ void MainWidget::ensureFirstColumnResizeAreaCreated() {
 		_controller->columns().updateDialogsWidthRatio(newRatio, nochat);
 	};
 	auto moveFinishedCallback = [=] {
+		if (const auto it = sDialogsNarrowAnim().find(this);
+			it != end(sDialogsNarrowAnim())) {
+			it->second.draggingSplitter = false;
+		}
 		if (isOneColumn()) {
 			return;
 		}

@@ -497,6 +497,7 @@ enum class Flag {
 	MyNotes          = 0x200,
 	StreamerName     = 0x400,
 	StreamerAvatar   = 0x800,
+	StreamerText     = 0x1000,
 };
 inline constexpr bool is_flag_type(Flag) { return true; }
 
@@ -526,35 +527,82 @@ void PaintDialogDate(
 void PaintStreamerNameBar(
 		Painter &p,
 		const PaintContext &context,
+		const QRect &rectForName,
+		const QRect &geometry,
 		PeerData *peer,
 		const void *rowKey) {
 	if (context.narrow) {
 		return;
 	}
 	const auto st = context.st;
-	const auto left = st->nameLeft;
-	const auto right = st->padding.right() + style::ConvertScale(64);
-	const auto width = context.width - left - right;
-	if (width <= 0) {
+	const auto left = rectForName.left();
+	const auto maxW = std::max(
+		0,
+		std::min(rectForName.width(), context.width - left - st->padding.right()));
+	if (maxW <= 0) {
 		return;
 	}
 	const auto h = StreamerSeed(peer, rowKey);
 	const auto nameRatio = 0.36 + 0.26 * (double(h & 0xFF) / 255.0);
-	const auto compactChats = Caelestia::Bool(u"compact_chats"_q);
-	const auto height = st::semiboldFont->height;
 	const auto bar = style::ConvertScale(10);
-	const auto y = compactChats
-		? std::max(0.0, (st->height - bar) / 2.0)
-		: (st->nameTop + (height - bar) / 2.0);
+	const auto y = rectForName.y() + (rectForName.height() - bar) / 2.0;
 	const auto nameColor = context.active
 		? st::dialogsNameFgActive->c
 		: st::dialogsNameFg->c;
+	p.save();
+	p.setClipRect(
+		QRectF(left, geometry.y(), maxW, geometry.height()),
+		p.hasClipping() ? Qt::IntersectClip : Qt::ReplaceClip);
 	Caelestia::Streamer::PaintRedactedBar(
 		p,
-		QRectF(left, y, width * nameRatio, bar),
+		QRectF(left, y, maxW * nameRatio, bar),
 		nameColor,
 		0.26,
 		0.14);
+	p.restore();
+}
+
+void PaintStreamerTextMask(
+		Painter &p,
+		const QRect &rect,
+		const PaintContext &context,
+		PeerData *peer,
+		const void *rowKey) {
+	if (rect.width() <= 0 || rect.height() <= 0) {
+		return;
+	}
+	if (Caelestia::Streamer::DemoMode() && peer) {
+		p.setFont(st::dialogsTextFont);
+		p.setPen(context.active
+			? st::dialogsTextFgActive
+			: context.selected
+			? st::dialogsTextFgOver
+			: st::dialogsTextFg);
+		p.drawTextLeft(
+			rect.x(),
+			rect.y(),
+			context.width,
+			st::dialogsTextFont->elided(
+				Caelestia::Streamer::DemoPreview(peer),
+				rect.width()));
+	} else {
+		const auto h = StreamerSeed(peer, rowKey);
+		const auto ratio = 0.48 + 0.32 * (double((h >> 8) & 0xFF) / 255.0);
+		const auto barHeight = style::ConvertScale(9);
+		const auto textColor = context.active
+			? st::dialogsTextFgActive->c
+			: st::dialogsTextFg->c;
+		Caelestia::Streamer::PaintRedactedBar(
+			p,
+			QRectF(
+				rect.x(),
+				rect.y() + (rect.height() - barHeight) / 2.0,
+				rect.width() * ratio,
+				barHeight),
+			textColor,
+			0.22,
+			0.11);
+	}
 }
 
 namespace {
@@ -1589,7 +1637,19 @@ void PaintRow(
 			: context.selected
 			? st::dialogsTextFgServiceOver
 			: st::dialogsTextFgService;
-		if (!ShowSendActionInDialogs(thread)
+		if (flags & Flag::StreamerText) {
+			const auto maskPeer = history
+				? history->peer.get()
+				: thread
+				? thread->owningHistory()->peer.get()
+				: from;
+			PaintStreamerTextMask(
+				p,
+				QRect(nameleft, texttop, availableWidth, st::dialogsTextFont->height),
+				context,
+				maskPeer,
+				row.get());
+		} else if (!ShowSendActionInDialogs(thread)
 			|| !thread->sendActionPainter()->paint(
 				p,
 				nameleft,
@@ -1687,7 +1747,31 @@ void PaintRow(
 			? st::dialogsTextFgServiceOver
 			: st::dialogsTextFgService;
 		p.setFont(st::dialogsTextFont);
-		if (!ShowSendActionInDialogs(thread)
+		if (flags & Flag::StreamerText) {
+			const auto hasSendAction = ShowSendActionInDialogs(thread)
+				&& !thread->sendActionPainter()->actionText().isEmpty();
+			if (hasSendAction || Caelestia::Streamer::DemoMode()) {
+				const auto maskPeer = history
+					? history->peer.get()
+					: thread
+					? thread->owningHistory()->peer.get()
+					: from;
+				PaintStreamerTextMask(
+					p,
+					QRect(nameleft, texttop, availableWidth, st::dialogsTextFont->height),
+					context,
+					maskPeer,
+					row.get());
+			} else if (context.insideCommunity
+				&& !entry->chatListMessageKnown()) {
+				p.setPen(color);
+				p.drawTextLeft(
+					nameleft,
+					texttop,
+					context.width,
+					tr::lng_community_chat_loading(tr::now));
+			}
+		} else if (!ShowSendActionInDialogs(thread)
 			|| !thread->sendActionPainter()->paint(
 				p,
 				nameleft,
@@ -1813,6 +1897,20 @@ void PaintRow(
 		rectForName.setWidth(rectForName.width() - badgeWidth);
 	};
 	if (flags & Flag::StreamerName) {
+		const auto maskPeer = from
+			? from
+			: history
+			? history->peer.get()
+			: thread
+			? thread->owningHistory()->peer.get()
+			: nullptr;
+		PaintStreamerNameBar(
+			p,
+			context,
+			rectForName,
+			geometry,
+			maskPeer,
+			row.get());
 	} else if (flags
 		& (Flag::SavedMessages
 			| Flag::RepliesMessages
@@ -2055,11 +2153,18 @@ void RowPainter::Paint(
 	const auto thread = row->thread();
 	const auto sublist = row->sublist();
 	const auto peer = history ? history->peer.get() : nullptr;
-	const auto streamer = peer
-		? Caelestia::Streamer::ForPeer(peer)
+	const auto streamerPeer = peer
+		? peer
+		: thread
+		? thread->owningHistory()->peer.get()
+		: sublist
+		? sublist->sublistPeer().get()
+		: nullptr;
+	const auto streamer = streamerPeer
+		? Caelestia::Streamer::ForPeer(streamerPeer)
 		: Caelestia::Streamer::ChatHide();
 	if (streamer.all()) {
-		PaintStreamerRow(p, row, peer, row->height(), context);
+		PaintStreamerRow(p, row, streamerPeer, row->height(), context);
 		return;
 	}
 	const auto badgesState = ApplyUnreadHiding(
@@ -2148,6 +2253,15 @@ void RowPainter::Paint(
 			texttop,
 			availableWidth,
 			st::dialogsTextFont->height);
+		if (streamer.text) {
+			PaintStreamerTextMask(
+				p,
+				rect,
+				contentContext,
+				streamerPeer,
+				row.get());
+			return;
+		}
 		const auto actionWasPainted = ShowSendActionInDialogs(thread)
 			? thread->sendActionPainter()->paint(
 				p,
@@ -2163,40 +2277,7 @@ void RowPainter::Paint(
 			: thread
 			? &thread->lastItemDialogsView()
 			: nullptr;
-		if (view && streamer.text) {
-			if (Caelestia::Streamer::DemoMode() && peer) {
-				p.setFont(st::dialogsTextFont);
-				p.setPen(contentContext.active
-					? st::dialogsTextFgActive
-					: contentContext.selected
-					? st::dialogsTextFgOver
-					: st::dialogsTextFg);
-				p.drawTextLeft(
-					rect.x(),
-					rect.y(),
-					contentContext.width,
-					st::dialogsTextFont->elided(
-						Caelestia::Streamer::DemoPreview(peer),
-						rect.width()));
-			} else {
-				const auto h = StreamerSeed(peer, row.get());
-				const auto ratio = 0.48 + 0.32 * (double((h >> 8) & 0xFF) / 255.0);
-				const auto barHeight = style::ConvertScale(9);
-				const auto textColor = contentContext.active
-					? st::dialogsTextFgActive->c
-					: st::dialogsTextFg->c;
-				Caelestia::Streamer::PaintRedactedBar(
-					p,
-					QRectF(
-						rect.x(),
-						rect.y() + (rect.height() - barHeight) / 2.0,
-						rect.width() * ratio,
-						barHeight),
-					textColor,
-					0.22,
-					0.11);
-			}
-		} else if (view) {
+		if (view) {
 			const auto forum = (peer && contentContext.st->topicsHeight)
 				? peer->forum()
 				: nullptr;
@@ -2241,11 +2322,9 @@ void RowPainter::Paint(
 		badgesState,
 		(flags
 			| (streamer.avatar ? Flag::StreamerAvatar : Flag(0))
-			| (streamer.name ? Flag::StreamerName : Flag(0))),
+			| (streamer.name ? Flag::StreamerName : Flag(0))
+			| (streamer.text ? Flag::StreamerText : Flag(0))),
 		paintItemCallback);
-	if (streamer.name) {
-		PaintStreamerNameBar(p, context, peer, row.get());
-	}
 }
 
 void RowPainter::Paint(
@@ -2267,6 +2346,18 @@ void RowPainter::Paint(
 			? history->peer->migrateTo()
 			: history->peer.get();
 	}();
+	const auto chatPeer = item->history()->peer.get();
+	const auto chatStreamer = Caelestia::Streamer::ForPeer(chatPeer);
+	const auto fromStreamer = (from && from != chatPeer)
+		? Caelestia::Streamer::ForPeer(from)
+		: Caelestia::Streamer::ChatHide();
+	const auto hideAvatar = chatStreamer.avatar || fromStreamer.avatar;
+	const auto hideName = chatStreamer.name || fromStreamer.name;
+	const auto hideText = chatStreamer.text;
+	if (hideAvatar && hideName && hideText) {
+		PaintStreamerRow(p, row, chatPeer, context.st->height, context);
+		return;
+	}
 	const auto hiddenSenderInfo = [&]() -> const HiddenSenderInfo* {
 		if (const auto searchChat = row->searchInChat()) {
 			if (const auto peer = searchChat.peer()) {
@@ -2316,6 +2407,10 @@ void RowPainter::Paint(
 			texttop,
 			availableWidth,
 			st::dialogsTextFont->height);
+		if (hideText) {
+			PaintStreamerTextMask(p, itemRect, context, chatPeer, row.get());
+			return;
+		}
 		auto &view = row->itemView();
 		if (!view.prepared(item, nullptr, nullptr)) {
 			view.prepare(
@@ -2338,7 +2433,10 @@ void RowPainter::Paint(
 		&& !row->searchInChat();
 	const auto flags = (showSavedMessages ? Flag::SavedMessages : Flag(0))
 		| (showRepliesMessages ? Flag::RepliesMessages : Flag(0))
-		| (showVerifyCodes ? Flag::VerifyCodes : Flag(0));
+		| (showVerifyCodes ? Flag::VerifyCodes : Flag(0))
+		| (hideAvatar ? Flag::StreamerAvatar : Flag(0))
+		| (hideName ? Flag::StreamerName : Flag(0))
+		| (hideText ? Flag::StreamerText : Flag(0));
 	PaintRow(
 		p,
 		row,

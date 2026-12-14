@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/about_box.h"
 
 #include "base/platform/base_platform_info.h"
+#include "caelestia/caelestia_tools.h"
 #include "core/application.h"
 #include "core/file_utilities.h"
 #include "core/update_channel.h"
@@ -167,7 +168,7 @@ QString telegramFaqLink() {
 namespace {
 
 [[nodiscard]] QString CurrentVersionText(bool withCommit) {
-	auto result = QString::fromLatin1(AppVersionStr);
+	auto result = Caelestia::ReleaseVersion();
 	if (Core::BuildIsCanary) {
 		result += Core::CanaryVersionSuffix();
 	} else if (cAlphaVersion()) {

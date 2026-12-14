@@ -25,6 +25,7 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QProcess>
+#include <QtCore/QTimer>
 #include <QtGui/QLinearGradient>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -39,6 +40,7 @@ namespace {
 
 constexpr auto kNotifyChunk = 250;
 constexpr auto kObsCheckInterval = crl::time(5000);
+constexpr auto kAsyncCheckTimeoutMs = 3000;
 
 struct Snapshot {
 	bool active = false;
@@ -274,8 +276,8 @@ bool SnapshotDirty = true;
 	return Current().full;
 }
 
-[[nodiscard]] bool Option(const QString &key) {
-	return Active() && (Full() || Bool(key));
+[[nodiscard]] bool Option(const QString &key, bool fallback = false) {
+	return Active() && (Full() || Bool(key, fallback));
 }
 
 [[nodiscard]] int Choice(const QString &key, int shown, int full) {
@@ -498,14 +500,31 @@ void Start() {
 			const QString &program,
 			const QStringList &arguments,
 			std::function<bool(const QByteArray &)> matcher) {
+		if (Core::Quitting()) {
+			return;
+		}
 		const auto proc = new QProcess();
 		const auto completed = std::make_shared<bool>(false);
+		const auto timeout = new QTimer(proc);
+		timeout->setSingleShot(true);
 		const auto finish = [=](bool matched) {
 			if (*completed) {
 				return;
 			}
 			*completed = true;
-			proc->deleteLater();
+			timeout->stop();
+			proc->disconnect();
+			if (proc->state() != QProcess::NotRunning) {
+				QObject::connect(
+					proc,
+					&QProcess::finished,
+					proc,
+					&QObject::deleteLater);
+				proc->kill();
+				QTimer::singleShot(1000, proc, &QObject::deleteLater);
+			} else {
+				proc->deleteLater();
+			}
 			if (matched) {
 				state->detected = true;
 			}
@@ -515,6 +534,9 @@ void Start() {
 				applyAutoState(state->detected);
 			}
 		};
+		QObject::connect(timeout, &QTimer::timeout, proc, [=] {
+			finish(false);
+		});
 		QObject::connect(
 			proc,
 			&QProcess::finished,
@@ -530,6 +552,7 @@ void Start() {
 			[=](QProcess::ProcessError) {
 				finish(false);
 			});
+		timeout->start(kAsyncCheckTimeoutMs);
 		proc->start(program, arguments);
 	};
 
@@ -752,15 +775,15 @@ ChatHide ForPeer(not_null<const PeerData*> peer) {
 }
 
 bool HideAvatar() {
-	return Option(u"streamer_avatar"_q);
+	return DemoMode() || Option(u"streamer_private_avatar"_q, true);
 }
 
 bool HideName() {
-	return Option(u"streamer_name"_q);
+	return DemoMode() || Option(u"streamer_private_name"_q, true);
 }
 
 bool HideProfile() {
-	return Option(u"streamer_profile"_q);
+	return DemoMode() || Option(u"streamer_profile"_q, true);
 }
 
 bool HideNameOf(not_null<const PeerData*> peer) {
@@ -806,7 +829,7 @@ QString SelfPhoneText(const QString &formatted) {
 	}
 	switch (SelfPhone()) {
 	case PhoneMode::Unknown:
-		return u"Неизвестен"_q;
+		return Loc(u"Неизвестен"_q, u"Unknown"_q);
 	case PhoneMode::Spoiler: {
 		auto result = formatted;
 		auto digits = 0;

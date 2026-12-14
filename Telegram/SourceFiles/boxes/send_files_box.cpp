@@ -10,10 +10,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_innovations.h"
 
-#include <type_traits>
-
 #include "base/call_delayed.h"
 #include "base/event_filter.h"
+#include "base/flat_set.h"
 #include "boxes/premium_limits_box.h"
 #include "boxes/premium_preview_box.h"
 #include "boxes/send_credits_box.h"
@@ -88,9 +87,31 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QMimeData>
 
 namespace {
+
+[[nodiscard]] base::flat_set<const SendFilesBox*> &ConvertingSendBoxes() {
+	static base::flat_set<const SendFilesBox*> sResult;
+	return sResult;
+}
+
+[[nodiscard]] bool ShouldConvertMediaExtension(const QString &suffix) {
+	return suffix == u"mkv"_q
+		|| suffix == u"avi"_q
+		|| suffix == u"mov"_q
+		|| suffix == u"wav"_q
+		|| suffix == u"bmp"_q;
+}
+
+[[nodiscard]] bool ShouldStripExifExtension(const QString &suffix) {
+	return suffix == u"jpg"_q
+		|| suffix == u"jpeg"_q
+		|| suffix == u"png"_q
+		|| suffix == u"webp"_q;
+}
 
 constexpr auto kMaxMessageLength = 4096;
 constexpr auto kMaxDisplayNameLength = 64;
@@ -2861,6 +2882,9 @@ bool SendFilesBox::validateLength(const QString &text) const {
 void SendFilesBox::send(
 		Api::SendOptions options,
 		bool ctrlShiftEnter) {
+	if (ConvertingSendBoxes().contains(this)) {
+		return;
+	}
 	if (options.scheduled
 		&& ranges::any_of(_list.files, &Ui::PreparedFile::ttlSeconds)) {
 		showToast(tr::lng_ttl_no_schedule(tr::now));
@@ -2904,80 +2928,102 @@ void SendFilesBox::send(
 		return;
 	}
 
-	_confirmed = true;
-	if (_confirmedCallback) {
-		auto caption = fieldText();
-		if (!validateLength(caption.text)) {
+	if (!_confirmedCallback) {
+		_confirmed = true;
+		closeBox();
+		return;
+	}
+
+	auto caption = fieldText();
+	if (!validateLength(caption.text)) {
+		return;
+	}
+	for (const auto &file : _list.files) {
+		if (!SkipCaption(file, way)
+			&& !validateLength(file.caption.text)) {
 			return;
 		}
-		for (const auto &file : _list.files) {
-			if (!SkipCaption(file, way)
-				&& !validateLength(file.caption.text)) {
-				return;
+	}
+
+	const auto animated = (_limits & SendFilesAllow::Gifs)
+		|| (_limits & SendFilesAllow::Videos);
+	Storage::ApplyModifications(_list, animated);
+
+	Assert(_list.filesToProcess.empty());
+
+	struct MediaTask {
+		int index = 0;
+		QString sourcePath;
+		QString resultPath;
+		bool stripExif = false;
+		bool autoConvert = false;
+	};
+
+	const auto stripExif = Caelestia::Bool(u"strip_exif"_q, true);
+	const auto autoConvert = Caelestia::Bool(u"auto_convert_media"_q);
+	auto tasks = std::vector<MediaTask>();
+	if (stripExif || autoConvert) {
+		for (auto i = 0; i < int(_list.files.size()); ++i) {
+			const auto &file = _list.files[i];
+			if (file.path.isEmpty()) {
+				continue;
+			}
+			const auto suffix = QFileInfo(file.path).suffix().toLower();
+			const auto doExif = stripExif
+				&& (file.type == Ui::PreparedFile::Type::Photo)
+				&& ShouldStripExifExtension(suffix);
+			const auto doConvert = autoConvert
+				&& ShouldConvertMediaExtension(suffix);
+			if (doExif || doConvert) {
+				tasks.push_back(MediaTask{
+					.index = i,
+					.sourcePath = file.path,
+					.resultPath = file.path,
+					.stripExif = doExif,
+					.autoConvert = doConvert,
+				});
 			}
 		}
-		const auto animated = (_limits & SendFilesAllow::Gifs)
-			|| (_limits & SendFilesAllow::Videos);
-		Storage::ApplyModifications(_list, animated);
-		saveSendWaySettings(_wayRemember && _wayRemember->checked());
-		options.invertCaption = _invertCaption;
-		options.price = hasPrice() ? _price.current() : 0;
+	}
+
+	const auto finalizeSend = [weak = base::make_weak(this)](
+			Api::SendOptions options,
+			Ui::SendFilesWay way,
+			TextWithTags caption,
+			bool ctrlShiftEnter) {
+		const auto self = weak.get();
+		if (!self) {
+			return;
+		}
+		self->_confirmed = true;
+		self->saveSendWaySettings(
+			self->_wayRemember && self->_wayRemember->checked());
+		options.invertCaption = self->_invertCaption;
+		options.price = self->hasPrice() ? self->_price.current() : 0;
 		if (options.price > 0) {
-			for (auto &file : _list.files) {
+			for (auto &file : self->_list.files) {
 				file.spoiler = false;
 			}
 		}
-		for (auto &file : _list.files) {
+		for (auto &file : self->_list.files) {
 			if (SkipCaption(file, way)) {
 				file.caption = {};
 			}
 		}
 		if (!way.sendImagesAsPhotos()) {
-			for (auto &file : _list.files) {
+			for (auto &file : self->_list.files) {
 				file.ttlSeconds = 0;
 			}
 		}
 
-		Assert(_list.filesToProcess.empty());
-
-		const auto stripExif = Caelestia::Bool(u"strip_exif"_q, true);
-		const auto autoConvert = Caelestia::Bool(u"auto_convert_media"_q);
-		if (stripExif || autoConvert) {
-			for (auto &file : _list.files) {
-				if (file.path.isEmpty()) {
-					continue;
-				}
-				if (stripExif && file.type == Ui::PreparedFile::Type::Photo) {
-					if (const auto cleaned = Caelestia::StripImageExifToTemp(
-							file.path); !cleaned.isEmpty()) {
-						file.path = cleaned;
-					}
-				}
-				if (autoConvert) {
-					using ConvertRet = decltype(
-						Caelestia::MaybeConvertMediaWithFfmpeg(file.path));
-					if constexpr (std::is_same_v<ConvertRet, QString>) {
-						if (const auto converted =
-								Caelestia::MaybeConvertMediaWithFfmpeg(
-									file.path);
-							!converted.isEmpty()) {
-							file.path = converted;
-						}
-					} else {
-						Caelestia::MaybeConvertMediaWithFfmpeg(file.path);
-					}
-				}
-			}
-		}
-
 		auto groupsWay = way;
-		if (ranges::any_of(_list.files, &Ui::PreparedFile::ttlSeconds)) {
+		if (ranges::any_of(self->_list.files, &Ui::PreparedFile::ttlSeconds)) {
 			groupsWay.setGroupFiles(false);
 		}
 		auto groups = DivideByGroups(
-			std::move(_list),
+			std::move(self->_list),
 			groupsWay,
-			(_limits & SendFilesAllow::OnlyOne));
+			(self->_limits & SendFilesAllow::OnlyOne));
 		auto bundle = PrepareFilesBundle(
 			std::move(groups),
 			way,
@@ -2996,12 +3042,114 @@ void SendFilesBox::send(
 			}
 		}
 
-		_confirmedCallback(std::move(bundle), options, _replyTo);
+		self->_confirmedCallback(
+			std::move(bundle),
+			options,
+			self->_replyTo);
+		self->closeBox();
+	};
+
+	if (tasks.empty()) {
+		finalizeSend(
+			options,
+			way,
+			std::move(caption),
+			ctrlShiftEnter);
+		return;
 	}
-	closeBox();
+
+	if (ConvertingSendBoxes().emplace(this).second) {
+		lifetime().add([this] {
+			ConvertingSendBoxes().erase(this);
+		});
+	}
+	if (_send) {
+		_send->setDisabled(true);
+	}
+
+	const auto weak = base::make_weak(this);
+	crl::async([
+			weak,
+			tasks = std::move(tasks),
+			options,
+			way,
+			caption = std::move(caption),
+			ctrlShiftEnter,
+			finalizeSend]() mutable {
+		for (auto &task : tasks) {
+			auto currentPath = task.sourcePath;
+			if (task.stripExif) {
+				const auto cleaned = Caelestia::StripImageExifToTemp(
+					currentPath);
+				if (!cleaned.isEmpty() && cleaned != currentPath) {
+					currentPath = cleaned;
+				}
+			}
+			if (task.autoConvert) {
+				const auto converted = Caelestia::MaybeConvertMediaWithFfmpeg(
+					currentPath);
+				if (!converted.isEmpty() && converted != currentPath) {
+					if (currentPath != task.sourcePath) {
+						QFile::remove(currentPath);
+					}
+					currentPath = converted;
+				}
+			}
+			task.resultPath = currentPath;
+		}
+		crl::on_main([
+				weak,
+				tasks = std::move(tasks),
+				options,
+				way,
+				caption = std::move(caption),
+				ctrlShiftEnter,
+				finalizeSend]() mutable {
+			const auto self = weak.get();
+			if (!self) {
+				for (const auto &task : tasks) {
+					if (task.resultPath != task.sourcePath) {
+						QFile::remove(task.resultPath);
+					}
+				}
+				return;
+			}
+			ConvertingSendBoxes().erase(self);
+			for (const auto &task : tasks) {
+				if (task.index >= 0
+					&& task.index < int(self->_list.files.size())
+					&& task.resultPath != task.sourcePath
+					&& QFileInfo::exists(task.resultPath)) {
+					auto &file = self->_list.files[task.index];
+					const auto oldSuffix = QFileInfo(file.path).suffix();
+					const auto newSuffix = QFileInfo(task.resultPath).suffix();
+					file.path = task.resultPath;
+					file.size = QFileInfo(task.resultPath).size();
+					if (!file.displayName.isEmpty()
+						&& !oldSuffix.isEmpty()
+						&& !newSuffix.isEmpty()
+						&& oldSuffix.compare(newSuffix, Qt::CaseInsensitive) != 0
+						&& file.displayName.endsWith(
+							u'.' + oldSuffix,
+							Qt::CaseInsensitive)) {
+						file.displayName.chop(oldSuffix.size());
+						file.displayName.append(newSuffix);
+					}
+				}
+			}
+			finalizeSend(
+				options,
+				way,
+				std::move(caption),
+				ctrlShiftEnter);
+		});
+	});
 }
 
 void SendFilesBox::stash() {
+	if (ConvertingSendBoxes().contains(this)) {
+		return;
+	}
 	if (!_stashCallback || (_stashCheck && !_stashCheck())) {
 		return;
 	} else if (_preparing) {

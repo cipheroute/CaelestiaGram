@@ -3,12 +3,19 @@ This file is part of CaelestiaGram.
 */
 #include "caelestia/caelestia_tabs.h"
 
+#include "base/event_filter.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_streamer.h"
+#include "caelestia/caelestia_theme.h"
+#include "core/application.h"
+#include "data/data_changes.h"
 #include "data/data_peer.h"
+#include "data/data_session.h"
 #include "dialogs/dialogs_key.h"
 #include "history/history.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
+#include "main/main_session.h"
 #include "ui/effects/animation_value.h"
 #include "ui/painter.h"
 #include "ui/widgets/popup_menu.h"
@@ -21,6 +28,7 @@ This file is part of CaelestiaGram.
 #include <QtGui/QContextMenuEvent>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QMouseEvent>
+#include <QtGui/QPainterPath>
 #include <QtGui/QWheelEvent>
 
 #include <algorithm>
@@ -29,6 +37,12 @@ namespace Caelestia {
 namespace {
 
 constexpr auto kMaxTabs = 10;
+
+[[nodiscard]] bool IsFloatingCard(not_null<const ChatTabBar*> bar) {
+	return ThemeManager::Instance().floatingPanels()
+		&& (bar->x() > 0)
+		&& (bar->y() > 0);
+}
 
 [[nodiscard]] QString TabTitle(not_null<PeerData*> peer) {
 	if (peer->isSelf()) {
@@ -49,6 +63,61 @@ ChatTabBar::ChatTabBar(
 	setMouseTracking(true);
 	setVisible(false);
 
+	const auto syncOpaque = [=] {
+		setAttribute(Qt::WA_OpaquePaintEvent, !IsFloatingCard(this));
+	};
+	syncOpaque();
+
+	const auto refreshTabs = [=] {
+		const auto wasEmpty = _tabs.empty();
+		updateLayout();
+		if (wasEmpty != _tabs.empty() || (_tabs.empty() && _shown)) {
+			toggleShown(_enabled && !_tabs.empty(), anim::type::normal);
+		}
+		update();
+	};
+
+	const auto lastDecoy = lifetime().make_state<bool>(DecoyModeActive());
+	base::install_event_filter(this, [=](not_null<QEvent*> e) {
+		const auto type = e->type();
+		if (type == QEvent::Move
+			|| type == QEvent::Resize
+			|| type == QEvent::Show) {
+			syncOpaque();
+		} else if (type == QEvent::Paint
+			|| type == QEvent::MouseButtonPress
+			|| type == QEvent::MouseMove
+			|| type == QEvent::ContextMenu) {
+			const auto decoy = DecoyModeActive();
+			if (*lastDecoy != decoy) {
+				*lastDecoy = decoy;
+				if (type == QEvent::Paint) {
+					const auto wasEmpty = _tabs.empty();
+					updateLayout();
+					if (wasEmpty != _tabs.empty() || (_tabs.empty() && _shown)) {
+						crl::on_main(this, [=] {
+							toggleShown(_enabled && !_tabs.empty(), anim::type::normal);
+						});
+					}
+				} else {
+					refreshTabs();
+				}
+			}
+		}
+		return base::EventFilterResult::Continue;
+	});
+
+	ThemeManager::Instance().layoutChanges(
+	) | rpl::on_next([=] {
+		syncOpaque();
+		update();
+	}, lifetime());
+
+	style::PaletteChanged(
+	) | rpl::on_next([=] {
+		update();
+	}, lifetime());
+
 	Config::Instance().boolChanges(
 		u"chat_tabs_bar"_q,
 		true
@@ -59,6 +128,43 @@ ChatTabBar::ChatTabBar(
 		_enabled = enabled;
 		toggleShown(_enabled && !_tabs.empty(), anim::type::normal);
 		update();
+	}, lifetime());
+
+	Config::Instance().changes(
+	) | rpl::on_next([=](const QString &key) {
+		if (key == u"panel_edge_style"_q) {
+			update();
+		} else if (key.startsWith(u"streamer_"_q)
+			|| key == u"decoy_hidden_peers"_q
+			|| key == u"caelestia_language"_q) {
+			crl::on_main(this, refreshTabs);
+		}
+	}, lifetime());
+
+	Streamer::ActiveValue(
+	) | rpl::skip(1) | rpl::on_next([=](bool) {
+		crl::on_main(this, refreshTabs);
+	}, lifetime());
+
+	_controller->session().changes().peerUpdates(
+		Data::PeerUpdate::Flag::Name
+	) | rpl::on_next([=](const Data::PeerUpdate &update) {
+		const auto id = update.peer->id;
+		const auto hasTab = std::any_of(
+			_tabs.begin(),
+			_tabs.end(),
+			[&](const Tab &tab) { return tab.peerId == id; });
+		if (hasTab) {
+			refreshTabs();
+		}
+	}, lifetime());
+
+	Lang::GetInstance().updated(
+	) | rpl::on_next(refreshTabs, lifetime());
+
+	Core::App().passcodeLockChanges(
+	) | rpl::on_next([=] {
+		crl::on_main(this, refreshTabs);
 	}, lifetime());
 
 	_controller->activeChatChanges(
@@ -149,6 +255,15 @@ void ChatTabBar::onActiveChat(PeerData *peer, bool animated) {
 	if (!peer) {
 		return;
 	}
+	if (DecoyModeActive() && IsDecoyHiddenPeer(peer->id.value)) {
+		_activePeerId = PeerId();
+		updateLayout();
+		toggleShown(
+			_enabled && !_tabs.empty(),
+			animated ? anim::type::normal : anim::type::instant);
+		update();
+		return;
+	}
 	const auto peerId = peer->id;
 	const auto title = TabTitle(peer);
 	_activePeerId = peerId;
@@ -209,6 +324,33 @@ void ChatTabBar::closeTab(int index) {
 }
 
 void ChatTabBar::updateLayout() {
+	if (DecoyModeActive()) {
+		const auto beforeCount = _tabs.size();
+		_tabs.erase(
+			std::remove_if(
+				_tabs.begin(),
+				_tabs.end(),
+				[](const Tab &tab) {
+					return IsDecoyHiddenPeer(tab.peerId.value);
+				}),
+			_tabs.end());
+		if (_tabs.size() != beforeCount) {
+			_hoveredTab = -1;
+			_hoveredClose = -1;
+			_pressedTab = -1;
+			_pressedClose = -1;
+		}
+		if (_activePeerId && IsDecoyHiddenPeer(_activePeerId.value)) {
+			_activePeerId = PeerId();
+		}
+	}
+	auto &owner = _controller->session().data();
+	for (auto &tab : _tabs) {
+		if (const auto peer = owner.peerLoaded(tab.peerId)) {
+			tab.title = TabTitle(peer);
+		}
+	}
+
 	const auto h = fullHeight();
 	if (_tabs.empty() || h <= 0) {
 		_maxScrollX = 0;
@@ -261,7 +403,11 @@ void ChatTabBar::clampScroll() {
 }
 
 int ChatTabBar::hitTestTab(const QPoint &pos) const {
+	const auto decoy = DecoyModeActive();
 	for (auto i = 0; i < int(_tabs.size()); ++i) {
+		if (decoy && IsDecoyHiddenPeer(_tabs[i].peerId.value)) {
+			continue;
+		}
 		if (_tabs[i].rect.contains(pos)) {
 			return i;
 		}
@@ -280,89 +426,148 @@ int ChatTabBar::hitTestClose(int tabIndex, const QPoint &pos) const {
 
 void ChatTabBar::paintEvent(QPaintEvent *e) {
 	Painter p(this);
-	p.fillRect(rect(), st::windowBg);
-	p.fillRect(
-		0,
-		height() - st::lineWidth,
-		width(),
-		st::lineWidth,
-		st::shadowFg);
-
-	if (_tabs.empty() || height() <= st::lineWidth) {
-		return;
-	}
-
+	const auto floating = IsFloatingCard(this);
 	const auto fullH = std::max(1, fullHeight());
 	const auto progress = std::clamp(
 		float64(height()) / float64(fullH),
 		0.0,
 		1.0);
 
-	PainterHighQualityEnabler hq(p);
-	p.setClipRect(0, 0, width(), height() - st::lineWidth);
-	p.setOpacity(progress);
-	p.translate(0, height() - fullH);
-
-	const auto leftPad = style::ConvertScale(10);
-	const auto closeGap = style::ConvertScale(4);
-
-	for (auto i = 0; i < int(_tabs.size()); ++i) {
-		const auto &tab = _tabs[i];
-		if (!tab.rect.intersects(rect())) {
-			continue;
+	if (floating) {
+		if (width() < 2 || height() < 2) {
+			return;
 		}
-		const auto active = (tab.peerId == _activePeerId);
-		const auto hovered = (i == _hoveredTab);
-		const auto radius = tab.rect.height() / 2.0;
+		PainterHighQualityEnabler hq(p);
+		const auto cardRect = QRectF(rect());
+		const auto maxR = std::min(cardRect.width(), cardRect.height()) / 2.0;
+		const auto cardRadius = std::min(
+			float64(style::ConvertScale(17)),
+			maxR);
+		auto cardPath = QPainterPath();
+		cardPath.addRoundedRect(cardRect, cardRadius, cardRadius);
 
+		p.save();
+		p.setOpacity(progress);
 		p.setPen(Qt::NoPen);
-		if (active) {
-			p.setBrush(st::dialogsBgActive);
-		} else {
-			p.setBrush(st::windowBgOver);
+		p.setBrush(st::windowBg);
+		p.drawPath(cardPath);
+		p.setClipPath(cardPath, Qt::IntersectClip);
+	} else {
+		p.fillRect(rect(), st::windowBg);
+		p.fillRect(
+			0,
+			height() - st::lineWidth,
+			width(),
+			st::lineWidth,
+			st::shadowFg);
+	}
+
+	if (!_tabs.empty() && height() > (floating ? 1 : st::lineWidth)) {
+		PainterHighQualityEnabler hq(p);
+		if (!floating) {
+			p.setClipRect(0, 0, width(), height() - st::lineWidth);
 		}
-		p.drawRoundedRect(tab.rect, radius, radius);
-		if (!active && hovered) {
-			p.setOpacity(0.18);
-			p.setBrush(st::dialogsBgActive);
-			p.drawRoundedRect(tab.rect, radius, radius);
-			p.setOpacity(1.0);
-		}
+		p.setOpacity(progress);
+		p.translate(0, height() - fullH);
 
-		const auto textLeft = tab.rect.x() + leftPad;
-		const auto textRight = tab.closeRect.x() - closeGap;
-		const auto textRect = QRect(
-			textLeft,
-			tab.rect.y(),
-			std::max(0, textRight - textLeft),
-			tab.rect.height());
+		const auto visibleRect = rect().translated(0, fullH - height());
+		const auto leftPad = style::ConvertScale(10);
+		const auto closeGap = style::ConvertScale(4);
+		const auto decoy = DecoyModeActive();
+		auto &owner = _controller->session().data();
 
-		p.setFont(active ? st::semiboldFont : st::normalFont);
-		p.setPen(active ? st::dialogsTextFgActive : st::windowFg);
-		const auto elided = p.fontMetrics().elidedText(
-			tab.title,
-			Qt::ElideRight,
-			textRect.width());
-		p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+		for (auto i = 0; i < int(_tabs.size()); ++i) {
+			const auto &tab = _tabs[i];
+			if (decoy && IsDecoyHiddenPeer(tab.peerId.value)) {
+				continue;
+			}
+			if (!tab.rect.intersects(visibleRect)) {
+				continue;
+			}
+			const auto peer = owner.peerLoaded(tab.peerId);
+			const auto title = peer ? TabTitle(peer) : tab.title;
+			const auto active = (tab.peerId == _activePeerId);
+			const auto hovered = (i == _hoveredTab);
+			const auto radius = tab.rect.height() / 2.0;
 
-		if (i == _hoveredClose) {
 			p.setPen(Qt::NoPen);
-			p.setOpacity(active ? 0.22 : 0.14);
-			p.setBrush(active ? st::dialogsTextFgActive : st::windowFg);
-			p.drawEllipse(tab.closeRect);
-			p.setOpacity(1.0);
-		}
+			if (active) {
+				p.setBrush(st::dialogsBgActive);
+			} else {
+				p.setBrush(st::windowBgOver);
+			}
+			p.drawRoundedRect(tab.rect, radius, radius);
+			if (!active && hovered) {
+				p.setOpacity(progress * 0.18);
+				p.setBrush(st::dialogsBgActive);
+				p.drawRoundedRect(tab.rect, radius, radius);
+				p.setOpacity(progress);
+			}
 
-		const auto cx = tab.closeRect.center();
-		const auto arm = style::ConvertScale(3);
-		auto closePen = QPen(
-			(active ? st::dialogsTextFgActive : st::windowSubTextFg)->c,
-			std::max(1.0, style::ConvertScale(1) * 1.3),
-			Qt::SolidLine,
-			Qt::RoundCap);
-		p.setPen(closePen);
-		p.drawLine(QPointF(cx.x() - arm, cx.y() - arm), QPointF(cx.x() + arm, cx.y() + arm));
-		p.drawLine(QPointF(cx.x() - arm, cx.y() + arm), QPointF(cx.x() + arm, cx.y() - arm));
+			const auto textLeft = tab.rect.x() + leftPad;
+			const auto textRight = tab.closeRect.x() - closeGap;
+			const auto textRect = QRect(
+				textLeft,
+				tab.rect.y(),
+				std::max(0, textRight - textLeft),
+				tab.rect.height());
+
+			p.setFont(active ? st::semiboldFont : st::normalFont);
+			p.setPen(active ? st::dialogsTextFgActive : st::windowFg);
+			const auto elided = p.fontMetrics().elidedText(
+				title,
+				Qt::ElideRight,
+				textRect.width());
+			p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+
+			if (i == _hoveredClose) {
+				p.setPen(Qt::NoPen);
+				p.setOpacity(progress * (active ? 0.22 : 0.14));
+				p.setBrush(active ? st::dialogsTextFgActive : st::windowFg);
+				p.drawEllipse(tab.closeRect);
+				p.setOpacity(progress);
+			}
+
+			const auto cx = tab.closeRect.center();
+			const auto arm = style::ConvertScale(3);
+			auto closePen = QPen(
+				(active ? st::dialogsTextFgActive : st::windowSubTextFg)->c,
+				std::max(1.0, style::ConvertScale(1) * 1.3),
+				Qt::SolidLine,
+				Qt::RoundCap);
+			p.setPen(closePen);
+			p.drawLine(QPointF(cx.x() - arm, cx.y() - arm), QPointF(cx.x() + arm, cx.y() + arm));
+			p.drawLine(QPointF(cx.x() - arm, cx.y() + arm), QPointF(cx.x() + arm, cx.y() - arm));
+		}
+	}
+
+	if (floating) {
+		p.restore();
+		const auto edgeStyle = Caelestia::PanelEdgeStyle();
+		if (edgeStyle == 0 || edgeStyle == 1) {
+			PainterHighQualityEnabler hq(p);
+			const auto strokeRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+			if (strokeRect.width() > 1. && strokeRect.height() > 1.) {
+				const auto maxR = std::min(strokeRect.width(), strokeRect.height()) / 2.0;
+				const auto strokeR = std::min(
+					float64(style::ConvertScale(17)),
+					maxR);
+				const auto &theme = ThemeManager::Instance();
+				const auto dark = theme.currentScheme().dark;
+				auto border = (edgeStyle == 0)
+					? QColor(0, 0, 0, dark ? 18 : 12)
+					: theme.outlineVariantColor();
+				if (edgeStyle == 1 && border.isValid()) {
+					border.setAlphaF(dark ? 0.18 : 0.12);
+				}
+				if (border.isValid()) {
+					p.setOpacity(progress);
+					p.setBrush(Qt::NoBrush);
+					p.setPen(QPen(border, std::max(1.0, float64(st::lineWidth))));
+					p.drawRoundedRect(strokeRect, strokeR, strokeR);
+				}
+			}
+		}
 	}
 }
 
@@ -450,22 +655,16 @@ void ChatTabBar::resizeEvent(QResizeEvent *e) {
 }
 
 void ChatTabBar::contextMenuEvent(QContextMenuEvent *e) {
-	const auto loc = [](const QString &ru, const QString &en) {
-		const auto &lang = Lang::GetInstance();
-		const auto isRu = lang.id().startsWith(u"ru"_q)
-			|| lang.baseId().startsWith(u"ru"_q);
-		return isRu ? ru : en;
-	};
 	const auto tab = hitTestTab(e->pos());
 	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	if (tab >= 0 && tab < int(_tabs.size())) {
-		_menu->addAction(loc(u"Закрыть вкладку"_q, u"Close tab"_q), [=] {
+		_menu->addAction(Loc(u"Закрыть вкладку"_q, u"Close tab"_q), [=] {
 			closeTab(tab);
 		}, &st::menuIconCancel);
 		if (_tabs.size() > 1) {
 			const auto keepPeerId = _tabs[tab].peerId;
 			_menu->addAction(
-				loc(u"Закрыть остальные"_q, u"Close other tabs"_q),
+				Loc(u"Закрыть остальные"_q, u"Close other tabs"_q),
 				[=] {
 					const auto it = std::find_if(
 						_tabs.begin(),
@@ -493,7 +692,7 @@ void ChatTabBar::contextMenuEvent(QContextMenuEvent *e) {
 		}
 		_menu->addSeparator();
 	}
-	_menu->addAction(loc(u"Скрыть вкладки"_q, u"Hide tabs"_q), [] {
+	_menu->addAction(Loc(u"Скрыть вкладки"_q, u"Hide tabs"_q), [] {
 		Config::Instance().setBool(u"chat_tabs_bar"_q, false);
 	}, &st::menuIconCancel);
 	_menu->popup(e->globalPos());

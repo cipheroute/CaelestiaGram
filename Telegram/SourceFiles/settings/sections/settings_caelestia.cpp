@@ -1056,8 +1056,13 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 				});
 			};
 
-			if (query.isEmpty() || u"системный"_q.contains(query, Qt::CaseInsensitive)) {
-				addItem(QString(), Loc(u"Системный (по умолчанию)"_q, u"System (default)"_q));
+			const auto systemLabel = Loc(
+				u"Системный (по умолчанию)"_q,
+				u"System (default)"_q);
+			if (query.isEmpty()
+				|| u"системный (по умолчанию)"_q.contains(query, Qt::CaseInsensitive)
+				|| u"system (default)"_q.contains(query, Qt::CaseInsensitive)) {
+				addItem(QString(), systemLabel);
 			}
 			for (const auto &entry : catalog) {
 				if (state->onlyFixed && !entry.fixedPitch) {
@@ -1535,19 +1540,37 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 			QString id,
 			QString title,
 			QStringList keywords,
-			bool initial,
+			Fn<bool()> getter,
 			Fn<void(bool)> setter) {
+		const auto focusOrShow = std::make_shared<rpl::event_stream<>>();
+		auto toggled = rpl::single(
+			rpl::empty
+		) | rpl::then(
+			rpl::merge(
+				manager.layoutChanges(),
+				manager.schemeChanges() | rpl::to_empty,
+				focusOrShow->events())
+		) | rpl::map(getter) | rpl::distinct_until_changed();
 		const auto button = builder.addButton({
 			.id = std::move(id),
 			.title = rpl::single(std::move(title)),
 			.st = &st::settingsButtonNoIcon,
-			.toggled = rpl::single(initial),
+			.toggled = std::move(toggled),
 			.keywords = std::move(keywords),
 		});
 		if (button) {
 			button->finishAnimating();
+			base::install_event_filter(button, [=](not_null<QEvent*> e) {
+				if (e->type() == QEvent::Show
+					|| e->type() == QEvent::WindowActivate) {
+					focusOrShow->fire({});
+				}
+				return base::EventFilterResult::Continue;
+			});
 			button->toggledChanges(
-			) | rpl::on_next([setter](bool enabled) {
+			) | rpl::filter([getter](bool enabled) {
+				return enabled != getter();
+			}) | rpl::on_next([setter](bool enabled) {
 				setter(enabled);
 			}, button->lifetime());
 		}
@@ -1557,7 +1580,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		u"caelestia/live-sync"_q,
 		Loc(u"Автосинхронизация с системной темой"_q, u"Auto-sync with system theme"_q),
 		{ u"live"_q, u"sync"_q, u"scheme.json"_q, u"синхронизация"_q },
-		manager.liveSchemeSync(),
+		[] { return Caelestia::ThemeManager::Instance().liveSchemeSync(); },
 		[](bool enabled) {
 			Caelestia::ThemeManager::Instance().setLiveSchemeSync(enabled);
 		});
@@ -1565,7 +1588,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		u"caelestia/floating-panels"_q,
 		Loc(u"Плавающие панели интерфейса"_q, u"Floating UI panels"_q),
 		{ u"floating"_q, u"panels"_q, u"cards"_q, u"панели"_q },
-		manager.floatingPanels(),
+		[] { return Caelestia::ThemeManager::Instance().floatingPanels(); },
 		[](bool enabled) {
 			Caelestia::ThemeManager::Instance().setFloatingPanels(enabled);
 		});
@@ -1585,7 +1608,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		u"caelestia/clean-chat"_q,
 		Loc(u"Чистая поверхность чата"_q, u"Clean chat surface"_q),
 		{ u"clean"_q, u"chat"_q, u"surface"_q, u"поверхность"_q },
-		manager.cleanChatSurface(),
+		[] { return Caelestia::ThemeManager::Instance().cleanChatSurface(); },
 		[](bool enabled) {
 			Caelestia::ThemeManager::Instance().setCleanChatSurface(enabled);
 		});
@@ -1593,7 +1616,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		u"caelestia/pill-composer"_q,
 		Loc(u"Капсульное поле ввода"_q, u"Capsule input field"_q),
 		{ u"pill"_q, u"composer"_q, u"rounded"_q, u"ввод"_q },
-		manager.pillComposer(),
+		[] { return Caelestia::ThemeManager::Instance().pillComposer(); },
 		[](bool enabled) {
 			Caelestia::ThemeManager::Instance().setPillComposer(enabled);
 		});
@@ -1601,7 +1624,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		u"caelestia/expressive-bubbles"_q,
 		Loc(u"Выразительные пузыри сообщений"_q, u"Expressive message bubbles"_q),
 		{ u"expressive"_q, u"bubbles"_q, u"corners"_q, u"пузыри"_q },
-		manager.expressiveBubbles(),
+		[] { return Caelestia::ThemeManager::Instance().expressiveBubbles(); },
 		[](bool enabled) {
 			Caelestia::ThemeManager::Instance().setExpressiveBubbles(enabled);
 		});
@@ -1609,7 +1632,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		u"caelestia/expressive-motion"_q,
 		Loc(u"Пружинные анимации интерфейса"_q, u"Spring UI animations"_q),
 		{ u"expressive"_q, u"motion"_q, u"spring"_q, u"анимации"_q },
-		manager.expressiveMotion(),
+		[] { return Caelestia::ThemeManager::Instance().expressiveMotion(); },
 		[](bool enabled) {
 			Caelestia::ThemeManager::Instance().setExpressiveMotion(enabled);
 		});
@@ -1617,7 +1640,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		u"caelestia/pill-dialogs"_q,
 		Loc(u"Карточки-капсулы в списке чатов"_q, u"Capsule cards in chat list"_q),
 		{ u"pill"_q, u"dialogs"_q, u"chats"_q, u"карточки"_q },
-		manager.pillDialogs(),
+		[] { return Caelestia::ThemeManager::Instance().pillDialogs(); },
 		[](bool enabled) {
 			Caelestia::ThemeManager::Instance().setPillDialogs(enabled);
 		});
@@ -1818,13 +1841,22 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 			.id = u"caelestia/hide-archive"_q,
 			.title = rpl::single(Loc(u"Скрыть архив из списка чатов"_q, u"Hide Archive from chat list"_q)),
 			.st = &st::settingsButtonNoIcon,
-			.toggled = rpl::single(!session->settings().archiveInMainMenu()),
+			.toggled = rpl::single(
+				!session->settings().archiveInMainMenu()
+			) | rpl::then(
+				session->settings().archiveInMainMenuChanges(
+				) | rpl::map([](bool inMenu) {
+					return !inMenu;
+				})
+			) | rpl::distinct_until_changed(),
 			.keywords = { u"archive"_q, u"архив"_q },
 		});
 		if (archiveBtn) {
 			archiveBtn->finishAnimating();
 			archiveBtn->toggledChanges(
-			) | rpl::on_next([session](bool hidden) {
+			) | rpl::filter([session](bool hidden) {
+				return hidden != !session->settings().archiveInMainMenu();
+			}) | rpl::on_next([session](bool hidden) {
 				session->settings().setArchiveInMainMenu(!hidden);
 				session->saveSettingsDelayed();
 			}, archiveBtn->lifetime());
@@ -2217,7 +2249,7 @@ void BuildNavigationContent(SectionBuilder &builder) {
 				box->setTitle(rpl::single(Loc(u"Порядок Caelestia Bar"_q, u"Caelestia Bar order"_q)));
 				const auto list = box->addRow(
 					object_ptr<Ui::VerticalLayout>(box));
-				const auto rebuild = std::make_shared<Fn<void()>>();
+				const auto rebuild = box->lifetime().make_state<Fn<void()>>();
 				*rebuild = [=] {
 					list->clear();
 					if (state->cfg.items.isEmpty()) {
@@ -2426,7 +2458,7 @@ void BuildDeletedContent(SectionBuilder &builder) {
 
 			QString mark;
 			switch (value) {
-			case 1: mark = u"удалено"_q; break;
+			case 1: mark = Loc(u"удалено"_q, u"deleted"_q); break;
 			case 2: mark = u"🗑"_q; break;
 			case 3: mark = u"✕"_q; break;
 			case 4: mark = u"👁"_q; break;
@@ -2648,7 +2680,7 @@ protected:
 			p.drawText(
 				QRectF(textX, nameY, textW - 40., 18.),
 				Qt::AlignLeft | Qt::AlignVCenter,
-				u"Alice"_q);
+				Loc(u"Алиса"_q, u"Alice"_q));
 			p.setFont(st::normalFont);
 			p.setPen(st::windowSubTextFg);
 			p.drawText(
@@ -2713,6 +2745,7 @@ void BuildStreamerContent(SectionBuilder &builder) {
 
 	AddConfigToggle(builder, u"caelestia/streamer-notif-off"_q, u"streamer_notifications_off"_q, Loc(u"Отключать уведомления в режиме стримера"_q, u"Mute notifications in streamer mode"_q), { u"notifications"_q, u"streamer"_q }, true);
 	AddConfigToggle(builder, u"caelestia/streamer-everywhere"_q, u"streamer_everywhere"_q, Loc(u"Скрывать текст сообщений внутри чатов"_q, u"Hide message text inside chats"_q), { u"text"_q, u"streamer"_q });
+	AddConfigToggle(builder, u"caelestia/streamer-profile"_q, u"streamer_profile"_q, Loc(u"Скрывать личные данные в своём профиле"_q, u"Hide details in own profile"_q), { u"profile"_q, u"bio"_q, u"профиль"_q }, true);
 
 	builder.addSkip();
 	builder.addDivider();
@@ -2886,7 +2919,7 @@ void BuildChatsContent(SectionBuilder &builder) {
 	AddConfigToggle(builder, u"caelestia/forward-count"_q, u"forward_count"_q, Loc(u"Счётчик пересылок под постами"_q, u"Forwards counter under posts"_q), { u"forward"_q, u"пересылки"_q }, true);
 	AddConfigToggle(builder, u"caelestia/no-rounding"_q, u"disable_number_rounding"_q, Loc(u"Точные числа без округления (1243 вместо 1.2K)"_q, u"Exact numbers without rounding (1243 instead of 1.2K)"_q), { u"numbers"_q, u"rounding"_q });
 	AddConfigToggle(builder, u"caelestia/poll-results"_q, u"poll_results_before_voting"_q, Loc(u"Результаты опросов до голосования"_q, u"Poll results before voting"_q), { u"poll"_q, u"опрос"_q }, true);
-	AddConfigToggle(builder, u"caelestia/inline-math"_q, u"inline_math"_q, Loc(u"Вычислять математику вводе (2+2=)"_q, u"Evaluate math in input (2+2=)"_q), { u"math"_q, u"калькулятор"_q }, true);
+	AddConfigToggle(builder, u"caelestia/inline-math"_q, u"inline_math"_q, Loc(u"Вычислять математику в вводе (2+2=)"_q, u"Evaluate math in input (2+2=)"_q), { u"math"_q, u"калькулятор"_q }, true);
 	AddConfigToggle(builder, u"caelestia/hide-share"_q, u"hide_share_button"_q, Loc(u"Скрыть кнопку «Поделиться» рядом с постами"_q, u"Hide «Share» button next to posts"_q), { u"share"_q, u"поделиться"_q });
 	AddConfigToggle(builder, u"caelestia/hide-react-priv"_q, u"hide_reactions_private"_q, Loc(u"Скрыть реакции в ЛС"_q, u"Hide reactions in DMs"_q), { u"reactions"_q, u"реакции"_q });
 	AddConfigToggle(builder, u"caelestia/hide-react-grp"_q, u"hide_reactions_groups"_q, Loc(u"Скрыть реакции в группах"_q, u"Hide reactions in groups"_q), { u"reactions"_q, u"реакции"_q });
@@ -3138,7 +3171,9 @@ void BuildMediaContent(SectionBuilder &builder) {
 		.label = Caelestia::Config::Instance().stringChanges(
 			u"whisper_command"_q
 		) | rpl::map([](const QString &v) {
-			return v.isEmpty() ? Loc(u"Не задана"_q, u"Not set"_q) : u"Настроена"_q;
+			return v.isEmpty()
+				? Loc(u"Не задана"_q, u"Not set"_q)
+				: Loc(u"Настроена"_q, u"Configured"_q);
 		}),
 		.onClick = [controller] {
 			if (!controller) {
@@ -3243,17 +3278,42 @@ void BuildTranslateContent(SectionBuilder &builder) {
 
 	{
 		auto &settings = Core::App().settings();
+		const auto translateStream = std::make_shared<rpl::event_stream<bool>>();
 		const auto btnBtn = builder.addButton({
 			.id = u"caelestia/translate-button"_q,
 			.title = rpl::single(Loc(u"Кнопка «Перевести» в контекстном меню"_q, u"«Translate» button in context menu"_q)),
 			.st = &st::settingsButtonNoIcon,
-			.toggled = rpl::single(settings.translateButtonEnabled()),
+			.toggled = translateStream->events_starting_with(
+				bool(settings.translateButtonEnabled())
+			) | rpl::distinct_until_changed(),
 			.keywords = { u"translate"_q, u"button"_q },
 		});
 		if (btnBtn) {
 			btnBtn->finishAnimating();
+			const auto last = btnBtn->lifetime().make_state<bool>(
+				Core::App().settings().translateButtonEnabled());
+			const auto syncTranslate = [=] {
+				const auto current = Core::App().settings().translateButtonEnabled();
+				if (current != *last) {
+					*last = current;
+					translateStream->fire_copy(current);
+				}
+			};
+			const auto pollTimer = btnBtn->lifetime().make_state<base::Timer>(
+				syncTranslate);
+			pollTimer->callEach(200);
+			base::install_event_filter(btnBtn, [=](not_null<QEvent*> e) {
+				if (e->type() == QEvent::Show
+					|| e->type() == QEvent::WindowActivate) {
+					syncTranslate();
+				}
+				return base::EventFilterResult::Continue;
+			});
 			btnBtn->toggledChanges(
-			) | rpl::on_next([](bool on) {
+			) | rpl::filter([](bool on) {
+				return on != Core::App().settings().translateButtonEnabled();
+			}) | rpl::on_next([last](bool on) {
+				*last = on;
 				Core::App().settings().setTranslateButtonEnabled(on);
 				Core::App().saveSettingsDelayed();
 			}, btnBtn->lifetime());
@@ -3810,6 +3870,7 @@ public:
 
 	[[nodiscard]] base::weak_qptr<Ui::RpWidget> createPinnedToTop(
 		not_null<QWidget*> parent);
+	void setEntries(std::vector<CaelestiaIndexedEntry> entries);
 	void setInnerFocus();
 	void clearQuery();
 	void saveState(std::any &state) const;
@@ -3859,8 +3920,9 @@ base::weak_qptr<Ui::RpWidget> CaelestiaSearchView::createPinnedToTop(
 	_searchController = std::move(search.controller);
 	const auto row = search.row;
 	_searchField = search.field;
-	_searchField->setPlaceholder(
-		rpl::single(Loc(u"Поиск по настройкам Caelestia..."_q, u"Search Caelestia settings..."_q)));
+	_searchField->setPlaceholder(LocValue(
+		u"Поиск по настройкам Caelestia..."_q,
+		u"Search Caelestia settings..."_q));
 	_searchField->customUpDown(true);
 
 	_searchController->queryChanges(
@@ -3901,6 +3963,11 @@ base::weak_qptr<Ui::RpWidget> CaelestiaSearchView::createPinnedToTop(
 	}
 
 	return base::make_weak(row);
+}
+
+void CaelestiaSearchView::setEntries(std::vector<CaelestiaIndexedEntry> entries) {
+	_entries = std::move(entries);
+	rebuildResults(_lastQuery);
 }
 
 void CaelestiaSearchView::setInnerFocus() {
@@ -4196,7 +4263,7 @@ const auto kAppearanceMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_settings_themes,
 	.icon = &st::menuIconPalette,
-	.customTitle = u"Appearance & theme"_q,
+	.customTitle = u"Внешний вид и тема\nAppearance & theme"_q,
 	.keywords = {
 		u"theme"_q,
 		u"appearance"_q,
@@ -4216,7 +4283,7 @@ const auto kNavigationMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_filters_title,
 	.icon = &st::menuIconShowInFolder,
-	.customTitle = u"Panel & navigation"_q,
+	.customTitle = u"Панель и навигация\nPanel & navigation"_q,
 	.keywords = {
 		u"bar"_q,
 		u"navigation"_q,
@@ -4235,7 +4302,7 @@ const auto kPrivacyMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_settings_section_privacy,
 	.icon = &st::menuIconStealth,
-	.customTitle = u"Privacy & protection"_q,
+	.customTitle = u"Приватность и защита\nPrivacy & protection"_q,
 	.keywords = {
 		u"privacy"_q,
 		u"ghost"_q,
@@ -4255,7 +4322,7 @@ const auto kChatsMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_settings_section_chat_settings,
 	.icon = &st::menuIconDiscussion,
-	.customTitle = u"Chats, input & menu"_q,
+	.customTitle = u"Чаты, ввод и меню\nChats, input & menu"_q,
 	.keywords = {
 		u"chats"_q,
 		u"чаты"_q,
@@ -4275,7 +4342,7 @@ const auto kMediaMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_settings_data_storage,
 	.icon = &st::menuIconChannel,
-	.customTitle = u"Media, stickers & speed"_q,
+	.customTitle = u"Медиа, стикеры и скорость\nMedia, stickers & speed"_q,
 	.keywords = {
 		u"media"_q,
 		u"boost"_q,
@@ -4295,7 +4362,7 @@ const auto kTranslateMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_settings_language,
 	.icon = &st::menuIconTranslate,
-	.customTitle = u"Translation & text"_q,
+	.customTitle = u"Перевод и текст\nTranslation & text"_q,
 	.keywords = {
 		u"translate"_q,
 		u"перевод"_q,
@@ -4314,7 +4381,7 @@ const auto kProfilesMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_settings_information,
 	.icon = &st::menuIconInfo,
-	.customTitle = u"Profiles & info"_q,
+	.customTitle = u"Профили и информация\nProfiles & info"_q,
 	.keywords = {
 		u"profile"_q,
 		u"профиль"_q,
@@ -4333,7 +4400,7 @@ const auto kSystemMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_settings_advanced,
 	.icon = &st::menuIconSettings,
-	.customTitle = u"System, backup & integration"_q,
+	.customTitle = u"Система, бэкап и интеграция\nSystem, backup & integration"_q,
 	.keywords = {
 		u"system"_q,
 		u"backup"_q,
@@ -4355,7 +4422,7 @@ const auto kInnovationsMeta = BuildHelper({
 	.parentId = CaelestiaHub::Id(),
 	.title = &tr::lng_settings_experimental,
 	.icon = &st::menuIconSearch,
-	.customTitle = u"AI & Innovations"_q,
+	.customTitle = u"AI и Инновации\nAI & Innovations"_q,
 	.keywords = {
 		u"ai"_q,
 		u"ollama"_q,
@@ -4376,7 +4443,7 @@ const auto kGhostMeta = BuildHelper({
 	.parentId = CaelestiaPrivacy::Id(),
 	.title = &tr::lng_settings_section_privacy,
 	.icon = &st::menuIconStealth,
-	.customTitle = u"Ghost mode"_q,
+	.customTitle = u"Режим призрака\nGhost mode"_q,
 	.keywords = {
 		u"ghost"_q,
 		u"призрак"_q,
@@ -4395,7 +4462,7 @@ const auto kDeletedMeta = BuildHelper({
 	.parentId = CaelestiaPrivacy::Id(),
 	.title = &tr::lng_settings_section_privacy,
 	.icon = &st::menuIconDelete,
-	.customTitle = u"Deleted messages & edits"_q,
+	.customTitle = u"Удалённые сообщения и правки\nDeleted messages & edits"_q,
 	.keywords = {
 		u"deleted"_q,
 		u"удалённые"_q,
@@ -4413,7 +4480,7 @@ const auto kStreamerMeta = BuildHelper({
 	.parentId = CaelestiaPrivacy::Id(),
 	.title = &tr::lng_settings_section_privacy,
 	.icon = &st::menuIconLock,
-	.customTitle = u"Streamer mode"_q,
+	.customTitle = u"Режим стримера\nStreamer mode"_q,
 	.keywords = {
 		u"streamer"_q,
 		u"стример"_q,
@@ -4843,14 +4910,45 @@ void CaelestiaHub::setupContent() {
 			}
 		});
 
-	Caelestia::Config::Instance().changes(
-	) | rpl::filter([](const QString &key) {
-		return key == u"caelestia_language"_q;
-	}) | rpl::on_next([=] {
+	rpl::merge(
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key == u"caelestia_language"_q;
+		}) | rpl::to_empty,
+		Lang::GetInstance().updated(
+		) | rpl::filter([] {
+			return Caelestia::UiLanguageMode() == 0;
+		})
+	) | rpl::on_next([=] {
 		crl::on_main(this, [=] {
 			_hubWrap->entity()->clear();
 			this->build(_hubWrap->entity(), kHubMeta.build);
+			if (_searchView) {
+				_searchView->setEntries(
+					BuildCaelestiaSearchIndex(&controller()->session()));
+			}
 			if (const auto w = width(); w > 0) {
+				content->resizeToWidth(w);
+			}
+		});
+	}, this->lifetime());
+
+	rpl::merge(
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key == u"caelestia_language"_q;
+		}) | rpl::to_empty,
+		Lang::GetInstance().updated(
+		) | rpl::filter([] {
+			return Caelestia::UiLanguageMode() == 0;
+		})
+	) | rpl::on_next([=] {
+		crl::on_main(this, [=] {
+			if (_searchView) {
+				_searchView->setEntries(
+					BuildCaelestiaSearchIndex(&controller()->session()));
+			}
+			if (const auto w = this->width(); w > 0) {
 				content->resizeToWidth(w);
 			}
 		});
@@ -4915,6 +5013,27 @@ void CaelestiaSearch::setupContent() {
 			showOther(indexed.entry.section);
 		});
 
+	rpl::merge(
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key == u"caelestia_language"_q;
+		}) | rpl::to_empty,
+		Lang::GetInstance().updated(
+		) | rpl::filter([] {
+			return Caelestia::UiLanguageMode() == 0;
+		})
+	) | rpl::on_next([=] {
+		crl::on_main(this, [=] {
+			if (_searchView) {
+				_searchView->setEntries(
+					BuildCaelestiaSearchIndex(&controller()->session()));
+			}
+			if (const auto w = this->width(); w > 0) {
+				content->resizeToWidth(w);
+			}
+		});
+	}, this->lifetime());
+
 	Ui::ResizeFitChild(this, content);
 }
 
@@ -4970,10 +5089,16 @@ void CaelestiaSection<Index>::setupContent() {
 		}
 	}();
 	this->build(content, buildMethod);
-	Caelestia::Config::Instance().changes(
-	) | rpl::filter([](const QString &key) {
-		return key == u"caelestia_language"_q;
-	}) | rpl::on_next([=, build = buildMethod] {
+	rpl::merge(
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key == u"caelestia_language"_q;
+		}) | rpl::to_empty,
+		Lang::GetInstance().updated(
+		) | rpl::filter([] {
+			return Caelestia::UiLanguageMode() == 0;
+		})
+	) | rpl::on_next([=, build = buildMethod] {
 		crl::on_main(this, [=] {
 			content->clear();
 			this->build(content, build);
@@ -4982,6 +5107,7 @@ void CaelestiaSection<Index>::setupContent() {
 			}
 		});
 	}, this->lifetime());
+
 	Ui::ResizeFitChild(this, content);
 }
 

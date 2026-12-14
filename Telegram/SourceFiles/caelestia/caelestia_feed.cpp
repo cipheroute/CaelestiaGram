@@ -2,6 +2,7 @@
 
 #include "base/unixtime.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_streamer.h"
 #include "data/data_channel.h"
 #include "data/data_session.h"
 #include "history/history.h"
@@ -42,9 +43,19 @@ struct FeedPost {
 };
 
 [[nodiscard]] QString MakePostPreview(not_null<HistoryItem*> item) {
+	if (Streamer::DemoMode()) {
+		return Streamer::DemoMessageText(
+			uint64(item->history()->peer->id.value) ^ uint64(item->id.bare),
+			kMaxPreviewLength);
+	}
+	if (Streamer::HideTextOf(item->history()->peer)) {
+		return QString(12, QChar(0x2022));
+	}
 	auto text = item->originalText().text.simplified();
 	if (text.isEmpty()) {
-		return item->media() ? u"[Медиа]"_q : u"[Сообщение]"_q;
+		return item->media()
+			? Loc(u"[Медиа]"_q, u"[Media]"_q)
+			: Loc(u"[Сообщение]"_q, u"[Message]"_q);
 	}
 	if (text.size() > kMaxPreviewLength) {
 		return text.left(kMaxPreviewLength - 3) + u"..."_q;
@@ -73,6 +84,10 @@ FeedSection::FeedSection(
 	setupTopBar();
 	rebuildFeed();
 	updateControlsGeometry();
+	Streamer::ActiveValue(
+	) | rpl::skip(1) | rpl::on_next([=] {
+		rebuildFeed();
+	}, lifetime());
 }
 
 void FeedSection::setupTopBar() {
@@ -84,12 +99,12 @@ void FeedSection::setupTopBar() {
 
 	_title = Ui::CreateChild<Ui::FlatLabel>(
 		_topBar.data(),
-		rpl::single(u"Лента каналов"_q),
+		rpl::single(Loc(u"Лента каналов"_q, u"Channel feed"_q)),
 		st::boxTitle);
 
 	_refreshButton = Ui::CreateChild<Ui::RoundButton>(
 		_topBar.data(),
-		rpl::single(u"Обновить"_q),
+		rpl::single(Loc(u"Обновить"_q, u"Refresh"_q)),
 		st::defaultLightButton);
 	_refreshButton->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
 	_refreshButton->setClickedCallback([=] {
@@ -110,10 +125,10 @@ void FeedSection::rebuildFilterButtons() {
 		QString label;
 	};
 	const std::array<FilterOption, 4> options = {{
-		{ Filter::All, u"Все"_q },
-		{ Filter::Unread, u"Непрочитанные"_q },
-		{ Filter::Media, u"С медиа"_q },
-		{ Filter::Hidden, u"Скрытые"_q },
+		{ Filter::All, Loc(u"Все"_q, u"All"_q) },
+		{ Filter::Unread, Loc(u"Непрочитанные"_q, u"Unread"_q) },
+		{ Filter::Media, Loc(u"С медиа"_q, u"With media"_q) },
+		{ Filter::Hidden, Loc(u"Скрытые"_q, u"Hidden"_q) },
 	}};
 
 	for (const auto &option : options) {
@@ -142,6 +157,9 @@ void FeedSection::rebuildFeed() {
 
 	std::vector<FeedPost> posts;
 	session().data().enumerateBroadcasts([&](not_null<ChannelData*> channel) {
+		if (DecoyModeActive() && IsDecoyHiddenPeer(channel->id.value)) {
+			return;
+		}
 		const auto hidden = PeerInCsv(
 			u"feed_hidden_channels"_q,
 			channel->id.value);
@@ -213,8 +231,8 @@ void FeedSection::rebuildFeed() {
 
 	if (posts.empty()) {
 		const auto emptyText = (_filter == Filter::Hidden)
-			? u"Нет скрытых каналов."_q
-			: u"Нет постов для отображения."_q;
+			? Loc(u"Нет скрытых каналов."_q, u"No hidden channels."_q)
+			: Loc(u"Нет постов для отображения."_q, u"No posts to display."_q);
 		_content->add(
 			object_ptr<Ui::FlatLabel>(
 				_content.data(),
@@ -253,7 +271,7 @@ void FeedSection::rebuildFeed() {
 
 			const auto openBtn = Ui::CreateChild<Ui::RoundButton>(
 				card,
-				rpl::single(u"Открыть"_q),
+				rpl::single(Loc(u"Открыть"_q, u"Open"_q)),
 				st::defaultActiveButton);
 			openBtn->setTextTransform(
 				Ui::RoundButtonTextTransform::NoTransform);
@@ -261,6 +279,11 @@ void FeedSection::rebuildFeed() {
 				=,
 				channel = post.channel,
 				msgId = post.msgId] {
+				if (DecoyModeActive()
+					&& IsDecoyHiddenPeer(channel->id.value)) {
+					rebuildFeed();
+					return;
+				}
 				controller()->showPeerHistory(
 					channel,
 					Window::SectionShow::Way::ClearStack,
@@ -269,7 +292,9 @@ void FeedSection::rebuildFeed() {
 
 			const auto toggleBtn = Ui::CreateChild<Ui::RoundButton>(
 				card,
-				rpl::single(post.hidden ? u"Показать"_q : u"Скрыть"_q),
+				rpl::single(post.hidden
+					? Loc(u"Показать"_q, u"Show"_q)
+					: Loc(u"Скрыть"_q, u"Hide"_q)),
 				st::defaultLightButton);
 			toggleBtn->setTextTransform(
 				Ui::RoundButtonTextTransform::NoTransform);

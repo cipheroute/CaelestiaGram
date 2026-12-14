@@ -1095,15 +1095,25 @@ void FiltersMenu::refresh() {
 	_reorder->cancel();
 
 	_reorder->clearPinnedIntervals();
-	const auto maxLimit = (reorderAll ? 1 : 0)
+	const auto hideAll = Caelestia::Bool(u"hide_all_chats"_q)
+		&& ranges::any_of(filters->list(), [](const auto &f) {
+			return bool(f.id());
+		});
+	const auto hasAll = !hideAll && ranges::any_of(
+		filters->list(),
+		[](const auto &f) { return !f.id(); });
+	const auto visibleCount = int(ranges::count_if(
+		filters->list(),
+		[&](const auto &f) { return f.id() || !hideAll; }));
+	const auto maxLimit = (hasAll && reorderAll ? 1 : 0)
 		+ Data::PremiumLimits(&_session->session()).dialogFiltersCurrent();
-	const auto premiumFrom = (reorderAll ? 0 : 1) + maxLimit;
-	if (!reorderAll) {
+	const auto premiumFrom = (reorderAll || !hasAll ? 0 : 1) + maxLimit;
+	if (hasAll && !reorderAll) {
 		_reorder->addPinnedInterval(0, 1);
 	}
 	_reorder->addPinnedInterval(
 		premiumFrom,
-		std::max(1, int(filters->list().size()) - maxLimit));
+		std::max(1, visibleCount - premiumFrom));
 
 	// Remember which folder holds keyboard focus so the roving Tab-stop can be
 	// re-established on its replacement after the rebuild: the new buttons are
@@ -1118,8 +1128,7 @@ void FiltersMenu::refresh() {
 	}
 
 	auto now = base::flat_map<int, base::unique_qptr<Ui::SideBarButton>>();
-	const auto &currentFilter = _session->activeChatsFilterCurrent();
-	if (!currentFilter && Caelestia::Bool(u"hide_all_chats"_q)) {
+	if (!_session->activeChatsFilterCurrent() && hideAll) {
 		for (const auto &filter : filters->list()) {
 			if (filter.id()) {
 				_session->setActiveChatsFilter(filter.id());
@@ -1127,17 +1136,27 @@ void FiltersMenu::refresh() {
 			}
 		}
 	}
+	const auto currentFilter = _session->activeChatsFilterCurrent();
 	using Mode = Ui::ChatsFiltersTabsMode;
 	const auto withIcons = (tabsMode() != Mode::TextOnly);
 	_titleIconsLifetime.destroy();
 	auto demoFolderIdx = 0;
 	for (const auto &filter : filters->list()) {
-		if (!filter.id() && Caelestia::Bool(u"hide_all_chats"_q)) {
+		if (!filter.id() && hideAll) {
 			continue;
 		}
 		const auto nextIsLocked = (now.size() >= premiumFrom);
 		if (nextIsLocked && (currentFilter == filter.id())) {
-			_session->setActiveChatsFilter(FilterId(0));
+			auto fallback = FilterId(0);
+			if (hideAll) {
+				for (const auto &candidate : filters->list()) {
+					if (candidate.id()) {
+						fallback = candidate.id();
+						break;
+					}
+				}
+			}
+			_session->setActiveChatsFilter(fallback);
 		}
 		const auto demoFolder = filter.id() && Caelestia::Streamer::DemoMode();
 		const auto title = demoFolder
@@ -1659,15 +1678,23 @@ void FiltersMenu::applyReorder(
 
 	const auto filters = &_session->session().data().chatsFilters();
 	const auto &list = filters->list();
-	if (!premium()) {
+	if (!premium() && !list.empty()) {
 		if (list[0].id() != FilterId()) {
 			filters->moveAllToFront();
 		}
 	}
-	Assert(oldPosition >= 0 && oldPosition < list.size());
-	Assert(newPosition >= 0 && newPosition < list.size());
-	const auto id = list[oldPosition].id();
-	const auto i = _filters.find(id);
+	auto visibleIds = std::vector<FilterId>();
+	visibleIds.reserve(_filters.size());
+	for (const auto &filter : list) {
+		if (_filters.find(filter.id()) != end(_filters)) {
+			visibleIds.push_back(filter.id());
+		}
+	}
+	Assert(oldPosition >= 0 && oldPosition < visibleIds.size());
+	Assert(newPosition >= 0 && newPosition < visibleIds.size());
+	const auto oldId = visibleIds[oldPosition];
+	const auto newId = visibleIds[newPosition];
+	const auto i = _filters.find(oldId);
 	Assert(i != end(_filters));
 	Assert(i->second == widget);
 
@@ -1676,7 +1703,13 @@ void FiltersMenu::applyReorder(
 	) | ranges::views::transform(
 		&Data::ChatFilter::id
 	) | ranges::to_vector;
-	base::reorder(order, oldPosition, newPosition);
+	const auto oldIt = ranges::find(order, oldId);
+	const auto newIt = ranges::find(order, newId);
+	Assert(oldIt != end(order) && newIt != end(order));
+	base::reorder(
+		order,
+		int(oldIt - begin(order)),
+		int(newIt - begin(order)));
 
 	_ignoreRefresh = true;
 	filters->saveOrder(order);

@@ -134,6 +134,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QMimeDatabase>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
+#include <QtGui/QWindow>
 
 #include <ksandbox.h>
 
@@ -498,6 +499,11 @@ Application::Application()
 				}
 				const auto history = item->history();
 				const auto peerId = history->peer->id;
+				if (!Caelestia::RulesMatchesMessage(
+						peerId.value,
+						item->originalText().text)) {
+					return;
+				}
 				const auto now = crl::now();
 				constexpr auto kCooldown = crl::time(30 * 60 * 1000);
 				if (const auto it = autoReplyLast->find(peerId);
@@ -1516,6 +1522,18 @@ void Application::handleAppDeactivated() {
 		session->updates().updateOnline();
 	}
 	Ui::Tooltip::Hide();
+#if defined Q_OS_MACOS || defined Q_OS_LINUX
+	auto filters = base::take(_leaveFilters);
+	for (auto &[window, entry] : filters) {
+		for (const auto &weak : entry.registered) {
+			if (const auto w = weak.get()) {
+				QEvent ev(QEvent::Leave);
+				QCoreApplication::sendEvent(w, &ev);
+			}
+		}
+		delete entry.filter.data();
+	}
+#endif // Q_OS_MACOS || Q_OS_LINUX
 }
 
 rpl::producer<bool> Application::appDeactivatedValue() const {
@@ -2421,26 +2439,34 @@ bool Application::isSharingScreen() const {
 }
 
 // macOS Qt bug workaround, sometimes no leaveEvent() gets to the nested widgets.
+// On Linux/Wayland, pointer leave and window deactivate can also skip child widgets.
 void Application::registerLeaveSubscription(not_null<QWidget*> widget) {
-#ifdef Q_OS_MACOS
+#if defined Q_OS_MACOS || defined Q_OS_LINUX
 	if (const auto window = widget->window()) {
 		auto i = _leaveFilters.find(window);
 		if (i == end(_leaveFilters)) {
 			const auto check = [=](not_null<QEvent*> e) {
-				if (e->type() == QEvent::Leave) {
+				const auto type = e->type();
+				if (type == QEvent::Leave
+					|| type == QEvent::WindowDeactivate) {
 					if (const auto taken = _leaveFilters.take(window)) {
 						for (const auto &weak : taken->registered) {
-							if (const auto widget = weak.get()) {
+							if (const auto w = weak.get()) {
 								QEvent ev(QEvent::Leave);
-								QCoreApplication::sendEvent(widget, &ev);
+								QCoreApplication::sendEvent(w, &ev);
 							}
 						}
-						delete taken->filter.data();
+						if (const auto raw = taken->filter.data()) {
+							delete raw;
+						}
 					}
 				}
 				return base::EventFilterResult::Continue;
 			};
 			const auto filter = base::install_event_filter(window, check);
+			if (const auto handle = window->windowHandle()) {
+				base::install_event_filter(filter, handle, check);
+			}
 			QObject::connect(filter, &QObject::destroyed, [=] {
 				_leaveFilters.remove(window);
 			});
@@ -2448,13 +2474,17 @@ void Application::registerLeaveSubscription(not_null<QWidget*> widget) {
 				window,
 				LeaveFilter{ .filter = filter.get() }).first;
 		}
-		i->second.registered.push_back(widget.get());
+		if (!ranges::contains(
+				i->second.registered,
+				QPointer<QWidget>(widget.get()))) {
+			i->second.registered.push_back(widget.get());
+		}
 	}
-#endif // Q_OS_MACOS
+#endif // Q_OS_MACOS || Q_OS_LINUX
 }
 
 void Application::unregisterLeaveSubscription(not_null<QWidget*> widget) {
-#ifdef Q_OS_MACOS
+#if defined Q_OS_MACOS || defined Q_OS_LINUX
 	if (const auto topLevel = widget->window()) {
 		const auto i = _leaveFilters.find(topLevel);
 		if (i != end(_leaveFilters)) {
@@ -2464,9 +2494,14 @@ void Application::unregisterLeaveSubscription(not_null<QWidget*> widget) {
 				const auto pointer = weak.data();
 				return !pointer || (pointer == widget);
 			});
+			if (i->second.registered.empty()) {
+				if (const auto taken = _leaveFilters.take(topLevel)) {
+					delete taken->filter.data();
+				}
+			}
 		}
 	}
-#endif // Q_OS_MACOS
+#endif // Q_OS_MACOS || Q_OS_LINUX
 }
 
 void Application::postponeCall(FnMut<void()> &&callable) {

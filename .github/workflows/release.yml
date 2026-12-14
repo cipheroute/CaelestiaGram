@@ -135,7 +135,8 @@ jobs:
                   -Dtests=disabled \
                   -Dexamples=disabled \
                   -Dspa-plugins=disabled \
-                  -Dsession-managers=
+                  -Dsession-managers= \
+                  -Dsystemd=disabled
                 meson compile -C /tmp/pw-src/build -j"$(nproc)"
                 meson install -C /tmp/pw-src/build
                 export PKG_CONFIG_PATH="/tmp/pw/lib64/pkgconfig:/tmp/pw/lib/pkgconfig:${PKG_CONFIG_PATH:-}"

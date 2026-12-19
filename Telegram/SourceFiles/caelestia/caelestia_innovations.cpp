@@ -4,7 +4,9 @@
 #include "base/unixtime.h"
 #include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_streamer.h"
+#include "calls/calls_call.h"
 #include "calls/calls_instance.h"
+#include "calls/group/calls_group_call.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "data/data_channel.h"
@@ -64,6 +66,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <unordered_map>
 #include <vector>
 
@@ -74,14 +77,90 @@ constexpr auto kMaxSearchResults = 50;
 constexpr auto kMaxDiffLines = 350;
 constexpr auto kFfmpegTimeoutMs = 20000;
 constexpr auto kDuckingTimeoutMs = 3000;
+constexpr auto kDuckRampStepMs = 45;
+constexpr auto kRestoreRampStepMs = 60;
+constexpr auto kDuckRescanIntervalMs = 1500;
+constexpr auto kVoiceStopGraceMs = 140;
+
+struct SavedStream {
+	int origPercent = 100;
+	int currentPercent = 100;
+	int targetPercent = 20;
+	QString appName;
+};
+
+struct QueuedPactlCmd {
+	QString script;
+	Fn<void()> onDone;
+};
 
 struct DuckingState {
 	bool voiceOrRoundActive = false;
 	bool callActive = false;
+	bool groupCallActive = false;
 	bool ducked = false;
 	uint64 generation = 0;
-	std::unordered_map<QString, int> savedVolumes;
+	std::unordered_map<QString, SavedStream> savedVolumes;
+	std::deque<QueuedPactlCmd> cmdQueue;
+	QProcess *activeCmd = nullptr;
+	QProcess *listProc = nullptr;
+	QTimer *rampTimer = nullptr;
+	QMetaObject::Connection rampConn;
+	QTimer *rescanTimer = nullptr;
+	QTimer *voiceStopGraceTimer = nullptr;
+	rpl::lifetime callStateLifetime;
+	rpl::lifetime groupCallStateLifetime;
 };
+
+struct ParsedSinkInput {
+	QString id;
+	QString appName;
+	int volumePercent = 100;
+	bool corked = false;
+};
+
+[[nodiscard]] QProcessEnvironment PactlEnvironment() {
+	auto env = QProcessEnvironment::systemEnvironment();
+	env.insert(u"LC_ALL"_q, u"C"_q);
+	env.insert(u"LANG"_q, u"C"_q);
+	return env;
+}
+
+[[nodiscard]] bool IsNumericId(const QString &id) {
+	return !id.isEmpty() && std::all_of(id.begin(), id.end(), [](QChar c) {
+		return c.isDigit();
+	});
+}
+
+[[nodiscard]] QString DuckingStatePath() {
+	return cWorkingDir() + u"tdata/caelestia_ducking_state.json"_q;
+}
+
+void SaveDuckingState(const std::shared_ptr<DuckingState> &state) {
+	const auto path = DuckingStatePath();
+	if (state->savedVolumes.empty()) {
+		QFile::remove(path);
+		return;
+	}
+	QJsonArray streams;
+	for (const auto &[id, entry] : state->savedVolumes) {
+		QJsonObject obj;
+		obj.insert(u"id"_q, id);
+		obj.insert(u"app"_q, entry.appName);
+		obj.insert(u"orig"_q, entry.origPercent);
+		obj.insert(u"target"_q, entry.targetPercent);
+		streams.push_back(obj);
+	}
+	QJsonObject root;
+	root.insert(u"streams"_q, streams);
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	QSaveFile file(path);
+	if (!file.open(QIODevice::WriteOnly)) {
+		return;
+	}
+	file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+	file.commit();
+}
 
 [[nodiscard]] QString SinkInputProperty(const QString &block, QStringView key) {
 	for (const auto &rawLine : block.split(u'\n')) {
@@ -100,6 +179,17 @@ struct DuckingState {
 		return value;
 	}
 	return {};
+}
+
+[[nodiscard]] bool IsSinkInputCorked(const QString &block) {
+	for (const auto &rawLine : block.split(u'\n')) {
+		if (rawLine.trimmed().compare(u"Corked: yes"_q, Qt::CaseInsensitive) == 0) {
+			return true;
+		}
+	}
+	return SinkInputProperty(block, u"pulse.corked").compare(
+		u"true"_q,
+		Qt::CaseInsensitive) == 0;
 }
 
 [[nodiscard]] bool ContainsSelfAppIdentity(const QString &value) {
@@ -141,6 +231,9 @@ struct DuckingState {
 	}
 	const auto nodeVirtual = SinkInputProperty(block, u"node.virtual");
 	const auto nodeLoopback = SinkInputProperty(block, u"node.loopback");
+	const auto presencePlaceholder = SinkInputProperty(block, u"app.presence.placeholder");
+	const auto nodePassive = SinkInputProperty(block, u"node.passive");
+	const auto targetObject = SinkInputProperty(block, u"target.object");
 	const auto mediaName = SinkInputProperty(block, u"media.name");
 	const auto nodeName = SinkInputProperty(block, u"node.name");
 	const auto isLoopbackIdentity = [&](const QString &v) {
@@ -151,6 +244,9 @@ struct DuckingState {
 	};
 	if (nodeVirtual.compare(u"true"_q, Qt::CaseInsensitive) == 0
 		|| nodeLoopback.compare(u"true"_q, Qt::CaseInsensitive) == 0
+		|| presencePlaceholder.compare(u"true"_q, Qt::CaseInsensitive) == 0
+		|| nodePassive.compare(u"true"_q, Qt::CaseInsensitive) == 0
+		|| targetObject.compare(u"app_presence_void"_q, Qt::CaseInsensitive) == 0
 		|| appName.compare(u"all"_q, Qt::CaseInsensitive) == 0
 		|| mediaName.compare(u"all"_q, Qt::CaseInsensitive) == 0
 		|| isLoopbackIdentity(appBinary)
@@ -173,36 +269,337 @@ struct DuckingState {
 	return ok ? std::clamp(pct, 0, 150) : 100;
 }
 
-void RestoreDuckedVolumes(const std::shared_ptr<DuckingState> &state) {
-	++state->generation;
-	for (const auto &[id, origPercent] : state->savedVolumes) {
-		QProcess::startDetached(
-			u"pactl"_q,
-			{ u"set-sink-input-volume"_q,
-			  id,
-			  QString::number(std::clamp(origPercent, 0, 150)) + u"%"_q });
+[[nodiscard]] std::vector<ParsedSinkInput> ParseSinkInputs(
+		const QString &output,
+		const QString &selfPid) {
+	std::vector<ParsedSinkInput> result;
+	const auto blocks = output.split(u"Sink Input #"_q, Qt::SkipEmptyParts);
+	for (const auto &block : blocks) {
+		const auto nl = block.indexOf(u'\n');
+		const auto id = (nl > 0 ? block.left(nl) : block).trimmed();
+		if (!IsNumericId(id) || IsExcludedFromDucking(block, selfPid)) {
+			continue;
+		}
+		result.push_back({
+			.id = id,
+			.appName = SinkInputProperty(block, u"application.name"),
+			.volumePercent = ParseSinkInputVolumePercent(block),
+			.corked = IsSinkInputCorked(block),
+		});
 	}
-	state->savedVolumes.clear();
+	return result;
+}
+
+[[nodiscard]] QString BuildPactlBatch(
+		const std::vector<std::pair<QString, int>> &updates) {
+	QStringList parts;
+	parts.reserve(int(updates.size()));
+	for (const auto &[id, percent] : updates) {
+		if (!IsNumericId(id)) {
+			continue;
+		}
+		parts.push_back(
+			u"pactl set-sink-input-volume %1 %2% 2>/dev/null"_q.arg(
+				id,
+				QString::number(std::clamp(percent, 0, 150))));
+	}
+	return parts.join(u"; "_q);
+}
+
+void CancelPendingListProc(const std::shared_ptr<DuckingState> &state) {
+	if (!state->listProc) {
+		return;
+	}
+	const auto proc = state->listProc;
+	state->listProc = nullptr;
+	proc->disconnect();
+	if (proc->state() != QProcess::NotRunning) {
+		QObject::connect(
+			proc,
+			&QProcess::finished,
+			proc,
+			&QObject::deleteLater);
+		proc->kill();
+		QTimer::singleShot(1000, proc, &QObject::deleteLater);
+	} else {
+		proc->deleteLater();
+	}
+}
+
+void PumpPactlQueue(const std::shared_ptr<DuckingState> &state) {
+	if (state->activeCmd || state->cmdQueue.empty()) {
+		return;
+	}
+	auto cmd = std::move(state->cmdQueue.front());
+	state->cmdQueue.pop_front();
+
+	const auto proc = new QProcess();
+	state->activeCmd = proc;
+	proc->setProcessEnvironment(PactlEnvironment());
+
+	const auto handled = std::make_shared<bool>(false);
+	const auto timeout = new QTimer(proc);
+	timeout->setSingleShot(true);
+	const auto onDone = std::move(cmd.onDone);
+
+	const auto finalize = [=](bool timedOut) {
+		if (*handled) {
+			return;
+		}
+		*handled = true;
+		timeout->stop();
+		proc->disconnect();
+		if (state->activeCmd == proc) {
+			state->activeCmd = nullptr;
+		}
+		if (timedOut && proc->state() != QProcess::NotRunning) {
+			QObject::connect(
+				proc,
+				&QProcess::finished,
+				proc,
+				&QObject::deleteLater);
+			proc->kill();
+			QTimer::singleShot(1000, proc, &QObject::deleteLater);
+		} else {
+			proc->deleteLater();
+		}
+		if (onDone) {
+			onDone();
+		}
+		PumpPactlQueue(state);
+	};
+
+	QObject::connect(timeout, &QTimer::timeout, proc, [=] {
+		finalize(true);
+	});
+	QObject::connect(
+		proc,
+		&QProcess::finished,
+		proc,
+		[=](int, QProcess::ExitStatus) { finalize(false); });
+	QObject::connect(
+		proc,
+		&QProcess::errorOccurred,
+		proc,
+		[=](QProcess::ProcessError) { finalize(false); });
+
+	timeout->start(kDuckingTimeoutMs);
+	proc->start(u"sh"_q, { u"-c"_q, cmd.script });
+}
+
+void EnqueuePactlBatch(
+		const std::shared_ptr<DuckingState> &state,
+		const std::vector<std::pair<QString, int>> &updates,
+		Fn<void()> onDone = nullptr) {
+	const auto script = BuildPactlBatch(updates);
+	if (script.isEmpty()) {
+		if (onDone) {
+			onDone();
+		}
+		return;
+	}
+	state->cmdQueue.push_back({ script, std::move(onDone) });
+	PumpPactlQueue(state);
+}
+
+void StopRampTimer(const std::shared_ptr<DuckingState> &state) {
+	if (state->rampConn) {
+		QObject::disconnect(state->rampConn);
+		state->rampConn = {};
+	}
+	if (state->rampTimer) {
+		state->rampTimer->stop();
+	}
+}
+
+struct RampContext {
+	struct Entry {
+		QString id;
+		int start = 100;
+		int dest = 100;
+	};
+	uint64 gen = 0;
+	std::vector<Entry> entries;
+	std::vector<double> fractions;
+	int stepMs = 45;
+	Fn<void()> onFinished;
+};
+
+void RunRampStep(
+		const std::shared_ptr<DuckingState> &state,
+		const std::shared_ptr<RampContext> &ctx,
+		size_t stepIndex) {
+	if (ctx->gen != state->generation || stepIndex >= ctx->fractions.size()) {
+		return;
+	}
+	const auto isLast = (stepIndex + 1 >= ctx->fractions.size());
+	const auto f = ctx->fractions[stepIndex];
+	std::vector<std::pair<QString, int>> updates;
+	updates.reserve(ctx->entries.size());
+	for (const auto &entry : ctx->entries) {
+		const auto vol = isLast
+			? entry.dest
+			: std::clamp(
+				int(std::lround(entry.start + (entry.dest - entry.start) * f)),
+				0,
+				150);
+		if (const auto it = state->savedVolumes.find(entry.id);
+			it != state->savedVolumes.end()) {
+			it->second.currentPercent = vol;
+		}
+		updates.emplace_back(entry.id, vol);
+	}
+	EnqueuePactlBatch(
+		state,
+		updates,
+		isLast ? ctx->onFinished : nullptr);
+	if (!isLast && state->rampTimer) {
+		StopRampTimer(state);
+		state->rampConn = QObject::connect(
+			state->rampTimer,
+			&QTimer::timeout,
+			state->rampTimer,
+			[=] { RunRampStep(state, ctx, stepIndex + 1); });
+		state->rampTimer->start(ctx->stepMs);
+	}
+}
+
+void StartVolumeRamp(
+		const std::shared_ptr<DuckingState> &state,
+		uint64 gen,
+		const std::vector<double> &fractions,
+		int stepMs,
+		bool toOriginal,
+		const std::vector<QString> &idsFilter,
+		Fn<void()> onFinished = nullptr) {
+	auto ctx = std::make_shared<RampContext>();
+	ctx->gen = gen;
+	ctx->fractions = fractions;
+	ctx->stepMs = stepMs;
+	ctx->onFinished = std::move(onFinished);
+
+	const auto collect = [&](const QString &id, const SavedStream &s) {
+		const auto dest = toOriginal ? s.origPercent : s.targetPercent;
+		if (s.currentPercent == dest) {
+			return;
+		}
+		ctx->entries.push_back({ id, s.currentPercent, dest });
+	};
+	if (idsFilter.empty()) {
+		for (const auto &[id, s] : state->savedVolumes) {
+			collect(id, s);
+		}
+	} else {
+		for (const auto &id : idsFilter) {
+			if (const auto it = state->savedVolumes.find(id);
+				it != state->savedVolumes.end()) {
+				collect(id, it->second);
+			}
+		}
+	}
+	if (ctx->entries.empty() || ctx->fractions.empty()) {
+		if (ctx->onFinished) {
+			ctx->onFinished();
+		}
+		return;
+	}
+	RunRampStep(state, ctx, 0);
+}
+
+void RestoreDuckedVolumes(const std::shared_ptr<DuckingState> &state) {
+	CancelPendingListProc(state);
+	StopRampTimer(state);
+	if (state->rescanTimer) {
+		state->rescanTimer->stop();
+	}
+	state->cmdQueue.clear();
+	const auto gen = ++state->generation;
+	if (state->savedVolumes.empty()) {
+		QFile::remove(DuckingStatePath());
+		return;
+	}
+	StartVolumeRamp(
+		state,
+		gen,
+		{ 0.30, 0.60, 0.85, 1.00 },
+		kRestoreRampStepMs,
+		true,
+		{},
+		[=] {
+			if (gen == state->generation && !state->ducked) {
+				state->savedVolumes.clear();
+				QFile::remove(DuckingStatePath());
+			}
+		});
+}
+
+void RestoreDuckedVolumesSync(const std::shared_ptr<DuckingState> &state) {
+	++state->generation;
+	StopRampTimer(state);
+	if (state->rescanTimer) {
+		state->rescanTimer->stop();
+	}
+	if (state->voiceStopGraceTimer) {
+		state->voiceStopGraceTimer->stop();
+	}
+	CancelPendingListProc(state);
+	state->cmdQueue.clear();
+	if (state->activeCmd) {
+		const auto proc = state->activeCmd;
+		state->activeCmd = nullptr;
+		proc->disconnect();
+		if (proc->state() != QProcess::NotRunning) {
+			proc->waitForFinished(300);
+		}
+		proc->deleteLater();
+	}
+	if (!state->savedVolumes.empty()) {
+		std::vector<std::pair<QString, int>> updates;
+		updates.reserve(state->savedVolumes.size());
+		for (const auto &[id, entry] : state->savedVolumes) {
+			updates.emplace_back(id, entry.origPercent);
+		}
+		const auto script = BuildPactlBatch(updates);
+		if (!script.isEmpty()) {
+			QProcess::execute(u"sh"_q, { u"-c"_q, script });
+		}
+		state->savedVolumes.clear();
+	}
+	QFile::remove(DuckingStatePath());
 }
 
 void ApplyAudioDucking(
 		const std::shared_ptr<DuckingState> &state,
-		int targetPercent) {
+		int targetPercent,
+		bool isRescan) {
 	const auto clampedTarget = std::clamp(targetPercent, 0, 100);
-	const auto gen = ++state->generation;
+	uint64 gen = state->generation;
+	if (!isRescan) {
+		CancelPendingListProc(state);
+		StopRampTimer(state);
+		state->cmdQueue.clear();
+		gen = ++state->generation;
+	} else if (!state->ducked
+		|| state->listProc
+		|| (state->rampTimer && state->rampTimer->isActive())) {
+		return;
+	}
+
 	const auto proc = new QProcess();
-	auto env = QProcessEnvironment::systemEnvironment();
-	env.insert(u"LC_ALL"_q, u"C"_q);
-	env.insert(u"LANG"_q, u"C"_q);
-	proc->setProcessEnvironment(env);
+	state->listProc = proc;
+	proc->setProcessEnvironment(PactlEnvironment());
 
 	const auto handled = std::make_shared<bool>(false);
 	const auto timeout = new QTimer(proc);
 	timeout->setSingleShot(true);
 	const auto selfPid = QString::number(QCoreApplication::applicationPid());
-	const auto cleanupProc = [=] {
+
+	const auto cleanupProc = [=](bool killIfRunning) {
 		proc->disconnect();
-		if (proc->state() != QProcess::NotRunning) {
+		if (state->listProc == proc) {
+			state->listProc = nullptr;
+		}
+		if (killIfRunning && proc->state() != QProcess::NotRunning) {
 			QObject::connect(
 				proc,
 				&QProcess::finished,
@@ -214,6 +611,7 @@ void ApplyAudioDucking(
 			proc->deleteLater();
 		}
 	};
+
 	const auto finish = [=](int exitCode, QProcess::ExitStatus status) {
 		if (*handled) {
 			return;
@@ -225,52 +623,229 @@ void ApplyAudioDucking(
 			&& state->ducked
 			&& gen == state->generation) {
 			const auto output = QString::fromUtf8(proc->readAllStandardOutput());
-			const auto blocks = output.split(u"Sink Input #"_q, Qt::SkipEmptyParts);
-			for (const auto &block : blocks) {
-				const auto nl = block.indexOf(u'\n');
-				const auto id = (nl > 0 ? block.left(nl) : block).trimmed();
-				if (id.isEmpty() || !std::all_of(id.begin(), id.end(), [](QChar c) {
-					return c.isDigit();
-				})) {
-					continue;
-				}
-				if (IsExcludedFromDucking(block, selfPid)) {
-					continue;
-				}
-				const auto origPercent = ParseSinkInputVolumePercent(block);
-				auto it = state->savedVolumes.find(id);
+			const auto liveStreams = ParseSinkInputs(output, selfPid);
+			std::vector<QString> newIds;
+			for (const auto &stream : liveStreams) {
+				auto it = state->savedVolumes.find(stream.id);
 				if (it == state->savedVolumes.end()) {
-					it = state->savedVolumes.emplace(id, origPercent).first;
-				}
-				const auto base = it->second;
-				const auto desired = std::min(base, clampedTarget);
-				if (desired < base || it != state->savedVolumes.end()) {
-					QProcess::startDetached(
-						u"pactl"_q,
-						{ u"set-sink-input-volume"_q,
-						  id,
-						  QString::number(desired) + u"%"_q });
+					if (stream.corked || stream.volumePercent <= clampedTarget) {
+						continue;
+					}
+					state->savedVolumes.emplace(
+						stream.id,
+						SavedStream{
+							.origPercent = stream.volumePercent,
+							.currentPercent = stream.volumePercent,
+							.targetPercent = std::min(stream.volumePercent, clampedTarget),
+							.appName = stream.appName,
+						});
+					newIds.push_back(stream.id);
+				} else if (!isRescan) {
+					it->second.targetPercent = std::min(
+						it->second.origPercent,
+						clampedTarget);
 				}
 			}
+			SaveDuckingState(state);
+			if (!isRescan) {
+				StartVolumeRamp(
+					state,
+					gen,
+					{ 0.45, 0.80, 1.00 },
+					kDuckRampStepMs,
+					false,
+					{});
+				if (state->rescanTimer) {
+					state->rescanTimer->start(kDuckRescanIntervalMs);
+				}
+			} else if (!newIds.empty()) {
+				StartVolumeRamp(
+					state,
+					gen,
+					{ 0.45, 0.80, 1.00 },
+					kDuckRampStepMs,
+					false,
+					newIds);
+			}
 		}
-		cleanupProc();
+		cleanupProc(false);
 	};
+
 	QObject::connect(timeout, &QTimer::timeout, proc, [=] {
 		if (!*handled) {
 			*handled = true;
-			cleanupProc();
+			cleanupProc(true);
 		}
 	});
-	QObject::connect(proc, &QProcess::finished, finish);
-	QObject::connect(proc, &QProcess::errorOccurred, [=](QProcess::ProcessError) {
-		if (!*handled) {
-			*handled = true;
-			timeout->stop();
-			cleanupProc();
-		}
-	});
+	QObject::connect(proc, &QProcess::finished, proc, finish);
+	QObject::connect(
+		proc,
+		&QProcess::errorOccurred,
+		proc,
+		[=](QProcess::ProcessError) {
+			if (!*handled) {
+				*handled = true;
+				timeout->stop();
+				cleanupProc(false);
+			}
+		});
 	timeout->start(kDuckingTimeoutMs);
 	proc->start(u"pactl"_q, { u"list"_q, u"sink-inputs"_q });
+}
+
+void RecoverStaleDuckingState(const std::shared_ptr<DuckingState> &state) {
+	const auto path = DuckingStatePath();
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto doc = QJsonDocument::fromJson(file.readAll());
+	file.close();
+	if (!doc.isObject()) {
+		QFile::remove(path);
+		return;
+	}
+	struct StaleEntry {
+		QString id;
+		QString appName;
+		int orig = 100;
+		int target = 20;
+	};
+	std::vector<StaleEntry> entries;
+	for (const auto &val : doc.object().value(u"streams"_q).toArray()) {
+		const auto obj = val.toObject();
+		const auto id = obj.value(u"id"_q).toString();
+		const auto orig = std::clamp(obj.value(u"orig"_q).toInt(100), 0, 150);
+		const auto target = std::clamp(obj.value(u"target"_q).toInt(20), 0, 150);
+		if (IsNumericId(id) && orig > target) {
+			entries.push_back({
+				.id = id,
+				.appName = obj.value(u"app"_q).toString(),
+				.orig = orig,
+				.target = target,
+			});
+		}
+	}
+	if (entries.empty()) {
+		QFile::remove(path);
+		return;
+	}
+
+	const auto proc = new QProcess();
+	proc->setProcessEnvironment(PactlEnvironment());
+	const auto handled = std::make_shared<bool>(false);
+	const auto timeout = new QTimer(proc);
+	timeout->setSingleShot(true);
+	const auto selfPid = QString::number(QCoreApplication::applicationPid());
+
+	const auto cleanupProc = [=](bool killIfRunning) {
+		proc->disconnect();
+		if (killIfRunning && proc->state() != QProcess::NotRunning) {
+			QObject::connect(
+				proc,
+				&QProcess::finished,
+				proc,
+				&QObject::deleteLater);
+			proc->kill();
+			QTimer::singleShot(1000, proc, &QObject::deleteLater);
+		} else {
+			proc->deleteLater();
+		}
+	};
+
+	const auto finish = [=](int exitCode, QProcess::ExitStatus status) {
+		if (*handled) {
+			return;
+		}
+		*handled = true;
+		timeout->stop();
+		if (status == QProcess::NormalExit
+			&& exitCode == 0
+			&& !state->ducked) {
+			const auto liveStreams = ParseSinkInputs(
+				QString::fromUtf8(proc->readAllStandardOutput()),
+				selfPid);
+			std::vector<std::pair<QString, int>> updates;
+			for (const auto &saved : entries) {
+				auto matched = false;
+				for (const auto &live : liveStreams) {
+					if (live.id != saved.id) {
+						continue;
+					}
+					if (!saved.appName.isEmpty() && live.appName != saved.appName) {
+						continue;
+					}
+					matched = true;
+					if (live.volumePercent < saved.orig) {
+						updates.emplace_back(live.id, saved.orig);
+					}
+					break;
+				}
+				if (!matched && !saved.appName.isEmpty()) {
+					for (const auto &live : liveStreams) {
+						if (live.appName == saved.appName
+							&& live.volumePercent <= saved.target + 2
+							&& live.volumePercent < saved.orig) {
+							updates.emplace_back(live.id, saved.orig);
+						}
+					}
+				}
+			}
+			EnqueuePactlBatch(state, updates);
+		}
+		if (!state->ducked) {
+			QFile::remove(path);
+		}
+		cleanupProc(false);
+	};
+
+	QObject::connect(timeout, &QTimer::timeout, proc, [=] {
+		if (!*handled) {
+			*handled = true;
+			cleanupProc(true);
+		}
+	});
+	QObject::connect(proc, &QProcess::finished, proc, finish);
+	QObject::connect(
+		proc,
+		&QProcess::errorOccurred,
+		proc,
+		[=](QProcess::ProcessError) {
+			if (!*handled) {
+				*handled = true;
+				timeout->stop();
+				cleanupProc(false);
+			}
+		});
+	timeout->start(kDuckingTimeoutMs);
+	proc->start(u"pactl"_q, { u"list"_q, u"sink-inputs"_q });
+}
+
+[[nodiscard]] bool IsCallStateDucking(Calls::Call::State state) {
+	using State = Calls::Call::State;
+	return state != State::FailedHangingUp
+		&& state != State::Failed
+		&& state != State::HangingUp
+		&& state != State::MigrationHangingUp
+		&& state != State::Ended
+		&& state != State::EndedByOtherDevice
+		&& state != State::Busy
+		&& state != State::WaitingUserConfirmation;
+}
+
+[[nodiscard]] bool IsGroupCallStateDucking(Calls::GroupCall::State state) {
+	using State = Calls::GroupCall::State;
+	return state != State::FailedHangingUp
+		&& state != State::Failed
+		&& state != State::HangingUp
+		&& state != State::Ended;
+}
+
+[[nodiscard]] bool IsVoiceOrRoundPlaying() {
+	const auto s = Media::Player::instance()->getState(AudioMsgId::Type::Voice);
+	return s.id
+		&& !Media::Player::IsStoppedOrStopping(s.state)
+		&& !Media::Player::IsPausedOrPausing(s.state);
 }
 
 [[nodiscard]] QString SwitchKeyboardLayout(const QString &input) {
@@ -550,35 +1125,103 @@ void StartInnovations() {
 
 	static auto lifetime = rpl::lifetime();
 	const auto state = std::make_shared<DuckingState>();
+	const auto app = QCoreApplication::instance();
+
+	state->rampTimer = new QTimer(app);
+	state->rampTimer->setSingleShot(true);
+	state->rescanTimer = new QTimer(app);
+	state->voiceStopGraceTimer = new QTimer(app);
+	state->voiceStopGraceTimer->setSingleShot(true);
+
 	const auto updateDucking = [=] {
 		const auto wantDuck = Bool(u"audio_ducking"_q)
-			&& (state->voiceOrRoundActive || state->callActive);
+			&& (state->voiceOrRoundActive
+				|| state->callActive
+				|| state->groupCallActive);
 		if (wantDuck == state->ducked) {
 			return;
 		}
 		state->ducked = wantDuck;
 		if (wantDuck) {
 			const auto level = std::clamp(Int(u"audio_ducking_level"_q, 20), 0, 100);
-			ApplyAudioDucking(state, level);
+			ApplyAudioDucking(state, level, false);
 		} else {
 			RestoreDuckedVolumes(state);
 		}
 	};
 
+	QObject::connect(
+		state->rescanTimer,
+		&QTimer::timeout,
+		app,
+		[=] {
+			if (state->ducked && Bool(u"audio_ducking"_q)) {
+				const auto level = std::clamp(
+					Int(u"audio_ducking_level"_q, 20),
+					0,
+					100);
+				ApplyAudioDucking(state, level, true);
+			}
+		});
+
+	QObject::connect(
+		state->voiceStopGraceTimer,
+		&QTimer::timeout,
+		app,
+		[=] {
+			state->voiceOrRoundActive = IsVoiceOrRoundPlaying();
+			updateDucking();
+		});
+
+	RecoverStaleDuckingState(state);
+
 	Media::Player::instance()->updatedNotifier(
 	) | rpl::on_next([=](const Media::Player::TrackState &track) {
-		const auto type = track.id.type();
-		const auto isVoiceOrRound = (type == AudioMsgId::Type::Voice)
-			|| (type == AudioMsgId::Type::Video);
-		state->voiceOrRoundActive = isVoiceOrRound
-			&& Media::Player::IsActive(track.state);
-		updateDucking();
+		if (track.id.type() != AudioMsgId::Type::Voice) {
+			return;
+		}
+		if (IsVoiceOrRoundPlaying()) {
+			state->voiceStopGraceTimer->stop();
+			state->voiceOrRoundActive = true;
+			updateDucking();
+		} else if (Media::Player::IsStoppedAtEnd(track.state)) {
+			state->voiceStopGraceTimer->start(kVoiceStopGraceMs);
+		} else {
+			state->voiceStopGraceTimer->stop();
+			state->voiceOrRoundActive = false;
+			updateDucking();
+		}
 	}, lifetime);
 
 	Core::App().calls().currentCallValue(
 	) | rpl::on_next([=](Calls::Call *call) {
-		state->callActive = (call != nullptr);
-		updateDucking();
+		state->callStateLifetime.destroy();
+		if (!call) {
+			state->callActive = false;
+			updateDucking();
+			return;
+		}
+		call->stateValue(
+		) | rpl::on_next([=](Calls::Call::State callState) {
+			state->callActive = IsCallStateDucking(callState)
+				&& !call->ratingInPanel();
+			updateDucking();
+		}, state->callStateLifetime);
+	}, lifetime);
+
+	Core::App().calls().currentGroupCallValue(
+	) | rpl::on_next([=](Calls::GroupCall *groupCall) {
+		state->groupCallStateLifetime.destroy();
+		if (!groupCall) {
+			state->groupCallActive = false;
+			updateDucking();
+			return;
+		}
+		groupCall->stateValue(
+		) | rpl::on_next([=](Calls::GroupCall::State groupState) {
+			state->groupCallActive = IsGroupCallStateDucking(groupState);
+			updateDucking();
+		}, state->groupCallStateLifetime);
 	}, lifetime);
 
 	Config::Instance().changes(
@@ -590,19 +1233,18 @@ void StartInnovations() {
 			} else if (state->ducked && key == u"audio_ducking_level"_q) {
 				ApplyAudioDucking(
 					state,
-					std::clamp(Int(u"audio_ducking_level"_q, 20), 0, 100));
+					std::clamp(Int(u"audio_ducking_level"_q, 20), 0, 100),
+					false);
 			} else {
 				updateDucking();
 			}
 		}
 	}, lifetime);
 
-	if (const auto app = QCoreApplication::instance()) {
+	if (app) {
 		QObject::connect(app, &QCoreApplication::aboutToQuit, [=] {
-			if (state->ducked || !state->savedVolumes.empty()) {
-				state->ducked = false;
-				RestoreDuckedVolumes(state);
-			}
+			state->ducked = false;
+			RestoreDuckedVolumesSync(state);
 		});
 	}
 }

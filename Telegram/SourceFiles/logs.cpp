@@ -174,9 +174,13 @@ private:
 				const auto targetName = _logsFilePath(type, postfix);
 
 				auto target = QFile(targetName);
-				if (target.exists() && !target.remove()) {
-					LOG(("Could not delete '%1' file to start new logging: %2").arg(targetName, target.errorString()));
-					return false;
+				if (target.exists()) {
+					const auto prevName = _logsFilePath(type, u"_prev"_q);
+					QFile::remove(prevName);
+					if (!target.rename(prevName) && !target.remove()) {
+						LOG(("Could not delete '%1' file to start new logging: %2").arg(targetName, target.errorString()));
+						return false;
+					}
 				}
 
 				files[type]->close();

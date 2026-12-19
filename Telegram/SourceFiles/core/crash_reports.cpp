@@ -50,6 +50,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #endif // Q_OS_MACOS
 
 #endif // Q_OS_WIN
+#else // !TDESKTOP_DISABLE_CRASH_REPORTS
+#ifdef Q_OS_LINUX
+#include <execinfo.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif // Q_OS_LINUX
 #endif // !TDESKTOP_DISABLE_CRASH_REPORTS
 
 namespace CrashReports {
@@ -501,6 +507,75 @@ Status Restart() {
 
 	return CantOpen;
 #else // !TDESKTOP_DISABLE_CRASH_REPORTS
+#ifdef Q_OS_LINUX
+	static char kCrashLogPath[4096] = {};
+	const auto encoded = QFile::encodeName(cWorkingDir() + u"last_crash.txt"_q);
+	if (!encoded.isEmpty() && encoded.size() < int(sizeof(kCrashLogPath))) {
+		memcpy(kCrashLogPath, encoded.constData(), size_t(encoded.size()) + 1);
+		const auto writeHex = [](int fd, uintptr_t val) {
+			char buf[2 + sizeof(uintptr_t) * 2];
+			buf[0] = '0';
+			buf[1] = 'x';
+			constexpr auto kDigits = "0123456789abcdef";
+			for (int i = int(sizeof(uintptr_t) * 2) - 1; i >= 0; --i) {
+				buf[2 + i] = kDigits[val & 0xF];
+				val >>= 4;
+			}
+			[[maybe_unused]] const auto r = ::write(fd, buf, sizeof(buf));
+		};
+		const auto writeInt = [](int fd, int val) {
+			char buf[32];
+			int pos = int(sizeof(buf));
+			const bool neg = (val < 0);
+			unsigned int u = neg ? (0u - unsigned(val)) : unsigned(val);
+			do {
+				buf[--pos] = char('0' + (u % 10));
+				u /= 10;
+			} while (u > 0);
+			if (neg) {
+				buf[--pos] = '-';
+			}
+			[[maybe_unused]] const auto r = ::write(
+				fd,
+				buf + pos,
+				size_t(int(sizeof(buf)) - pos));
+		};
+		static auto writeHexFn = writeHex;
+		static auto writeIntFn = writeInt;
+		struct sigaction sigact = {};
+		sigact.sa_sigaction = [](int signum, siginfo_t *info, void *) {
+			const int fd = ::open(
+				kCrashLogPath,
+				O_WRONLY | O_CREAT | O_TRUNC,
+				0644);
+			if (fd >= 0) {
+				const char hdr1[] = "CaelestiaGram crash\nsignal=";
+				[[maybe_unused]] auto r = ::write(fd, hdr1, sizeof(hdr1) - 1);
+				writeIntFn(fd, signum);
+				if (info) {
+					const char hdr2[] = " si_code=";
+					r = ::write(fd, hdr2, sizeof(hdr2) - 1);
+					writeIntFn(fd, info->si_code);
+					const char hdr3[] = " addr=";
+					r = ::write(fd, hdr3, sizeof(hdr3) - 1);
+					writeHexFn(fd, reinterpret_cast<uintptr_t>(info->si_addr));
+				}
+				const char nl[] = "\nbacktrace:\n";
+				r = ::write(fd, nl, sizeof(nl) - 1);
+				void *frames[64];
+				const int count = ::backtrace(frames, 64);
+				::backtrace_symbols_fd(frames, count, fd);
+				::close(fd);
+			}
+			::raise(signum);
+		};
+		sigemptyset(&sigact.sa_mask);
+		sigact.sa_flags = SA_NODEFER | SA_RESETHAND | SA_SIGINFO;
+		for (const auto signum : { SIGSEGV, SIGABRT, SIGBUS, SIGFPE, SIGILL }) {
+			sigaction(signum, &sigact, nullptr);
+		}
+	}
+#endif // Q_OS_LINUX
 	return Started;
 #endif // else for !TDESKTOP_DISABLE_CRASH_REPORTS
 }

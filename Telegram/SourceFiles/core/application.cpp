@@ -1531,7 +1531,13 @@ void Application::handleAppDeactivated() {
 				QCoreApplication::sendEvent(w, &ev);
 			}
 		}
-		delete entry.filter.data();
+		if (const auto raw = entry.filter.data()) {
+			window->removeEventFilter(raw);
+			if (const auto handle = window->windowHandle()) {
+				handle->removeEventFilter(raw);
+			}
+			raw->deleteLater();
+		}
 	}
 #endif // Q_OS_MACOS || Q_OS_LINUX
 }
@@ -2457,7 +2463,11 @@ void Application::registerLeaveSubscription(not_null<QWidget*> widget) {
 							}
 						}
 						if (const auto raw = taken->filter.data()) {
-							delete raw;
+							window->removeEventFilter(raw);
+							if (const auto handle = window->windowHandle()) {
+								handle->removeEventFilter(raw);
+							}
+							raw->deleteLater();
 						}
 					}
 				}
@@ -2496,7 +2506,13 @@ void Application::unregisterLeaveSubscription(not_null<QWidget*> widget) {
 			});
 			if (i->second.registered.empty()) {
 				if (const auto taken = _leaveFilters.take(topLevel)) {
-					delete taken->filter.data();
+					if (const auto raw = taken->filter.data()) {
+						topLevel->removeEventFilter(raw);
+						if (const auto handle = topLevel->windowHandle()) {
+							handle->removeEventFilter(raw);
+						}
+						raw->deleteLater();
+					}
 				}
 			}
 		}

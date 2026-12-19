@@ -549,6 +549,8 @@ PRIVATE
     caelestia/caelestia_e2ee.h
     caelestia/caelestia_feed.cpp
     caelestia/caelestia_feed.h
+    caelestia/caelestia_html_export.cpp
+    caelestia/caelestia_html_export.h
     caelestia/caelestia_innovations.cpp
     caelestia/caelestia_innovations.h
     caelestia/caelestia_menu.cpp

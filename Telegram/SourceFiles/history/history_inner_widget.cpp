@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/sticker_set_box.h"
 #include "boxes/translate_box.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_html_export.h"
 #include "caelestia/caelestia_menu.h"
 #include "chat_helpers/emoji_interactions.h"
 #include "chat_helpers/message_field.h"
@@ -3660,6 +3661,11 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					controller,
 					selectedItemsForExport(),
 					this);
+				Caelestia::AddExportSelectedHtmlAction(
+					_menu,
+					controller,
+					selectedItemsForExport(),
+					this);
 			}
 			_menu->addAction(tr::lng_context_clear_selection(tr::now), [=] {
 				_widget->clearSelected();
@@ -3969,6 +3975,11 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					selectedItemsForExport(),
 					this);
 				Iv::AddSaveRichMessageHtmlAction(
+					_menu,
+					controller,
+					selectedItemsForExport(),
+					this);
+				Caelestia::AddExportSelectedHtmlAction(
 					_menu,
 					controller,
 					selectedItemsForExport(),

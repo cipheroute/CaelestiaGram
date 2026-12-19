@@ -34,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/stickers_box.h"
 #include "boxes/translate_box.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_html_export.h"
 #include "caelestia/caelestia_menu.h"
 #include "chat_helpers/message_field.h" // FactcheckFieldIniter.
 #include "core/application.h"
@@ -1265,6 +1266,21 @@ void AddSaveRichHtmlAction(
 		list);
 }
 
+void AddExportSelectedHtmlAction(
+		not_null<Ui::PopupMenu*> menu,
+		const ContextMenuRequest &request,
+		not_null<ListWidget*> list) {
+	if (request.selectedItems.empty()
+		|| list->hasCopyRestrictionForSelected()) {
+		return;
+	}
+	Caelestia::AddExportSelectedHtmlAction(
+		menu,
+		request.navigation->parentController(),
+		request.selectedItems,
+		list);
+}
+
 void AddReportAction(
 		not_null<Ui::PopupMenu*> menu,
 		const ContextMenuRequest &request,
@@ -1434,6 +1450,7 @@ void AddMessageActions(
 	AddDeleteAction(menu, request, list);
 	AddDownloadFilesAction(menu, request, list);
 	AddSaveRichHtmlAction(menu, request, list);
+	AddExportSelectedHtmlAction(menu, request, list);
 	AddReportAction(menu, request, list);
 	AddBlockSenderAction(menu, request, list);
 	if (request.item && request.selectedItems.empty()) {

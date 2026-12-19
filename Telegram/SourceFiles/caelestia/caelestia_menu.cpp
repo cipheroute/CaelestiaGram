@@ -5,6 +5,7 @@
 #include "base/event_filter.h"
 #include "base/unixtime.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_html_export.h"
 #include "caelestia/caelestia_innovations.h"
 #include "caelestia/caelestia_theme.h"
 #include "caelestia/caelestia_tools.h"
@@ -1134,6 +1135,8 @@ void AddMessageMenuActions(
 			}, &st::menuIconInfo);
 		}
 	}
+
+	AddExportSingleHtmlAction(menu, controller, item);
 }
 
 void ShowEditHistoryBox(

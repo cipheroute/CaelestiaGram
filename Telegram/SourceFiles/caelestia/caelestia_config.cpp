@@ -111,6 +111,7 @@ constexpr auto kSaveDelay = crl::time(300);
 		{ u"forward_count"_q, true },
 		{ u"disable_number_rounding"_q, false },
 		{ u"poll_results_before_voting"_q, true },
+		{ u"auto_reveal_spoilers"_q, false },
 		{ u"inline_math"_q, true },
 		{ u"filter_zalgo"_q, true },
 		{ u"hide_share_button"_q, false },

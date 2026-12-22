@@ -271,6 +271,7 @@ Application::Application()
 			u"inline_math"_q,
 			u"filter_zalgo"_q,
 			u"poll_results_before_voting"_q,
+			u"auto_reveal_spoilers"_q,
 			u"disable_colorful_replies"_q,
 			u"sticker_size"_q,
 			u"sticker_time"_q,

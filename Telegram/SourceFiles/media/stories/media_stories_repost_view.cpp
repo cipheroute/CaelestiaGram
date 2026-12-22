@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/stories/media_stories_repost_view.h"
 
+#include "caelestia/caelestia_config.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "core/ui_integration.h"
 #include "data/data_peer.h"
@@ -260,6 +261,9 @@ void RepostView::recountDimensions() {
 		text,
 		Ui::DialogTextOptions(),
 		context);
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q) && _text.hasSpoilers()) {
+		_text.setSpoilerRevealed(true, anim::type::instant);
+	}
 
 	const auto nameMaxWidth = _name.maxWidth();
 	const auto optimalTextWidth = _text.isEmpty()

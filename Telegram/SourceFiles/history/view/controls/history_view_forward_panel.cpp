@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "apiwrap.h"
 #include "boxes/peer_list_controllers.h"
+#include "caelestia/caelestia_config.h"
 #include "core/ui_integration.h"
 #include "data/data_changes.h"
 #include "data/data_forum_topic.h"
@@ -203,6 +204,9 @@ void ForwardPanel::updateTexts() {
 		text,
 		Ui::DialogTextOptions(),
 		context);
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q) && _text.hasSpoilers()) {
+		_text.setSpoilerRevealed(true, anim::type::instant);
+	}
 }
 
 void ForwardPanel::refreshTexts() {
@@ -285,7 +289,9 @@ void ForwardPanel::paint(
 		&& firstMedia
 		&& firstMedia->hasReplyPreview();
 	const auto preview = hasPreview ? firstMedia->replyPreview() : nullptr;
-	const auto spoiler = preview && firstMedia->hasSpoiler();
+	const auto spoiler = preview
+		&& firstMedia->hasSpoiler()
+		&& !Caelestia::Bool(u"auto_reveal_spoilers"_q);
 	if (!spoiler) {
 		_spoiler = nullptr;
 	} else if (!_spoiler) {

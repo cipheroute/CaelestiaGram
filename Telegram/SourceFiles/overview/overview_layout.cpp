@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/unixtime.h"
 #include "boxes/sticker_set_box.h"
+#include "caelestia/caelestia_config.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/ui_integration.h" // TextContext
@@ -401,7 +402,8 @@ Photo::Photo(
 , _data(photo)
 , _aspectRatio(options.aspectRatio)
 , _origin(std::move(options.origin))
-, _spoiler((options.spoiler || parent->isMediaSensitive())
+, _spoiler(((options.spoiler && !Caelestia::Bool(u"auto_reveal_spoilers"_q))
+		|| parent->isMediaSensitive())
 	? std::make_unique<Ui::SpoilerAnimation>([=] {
 		delegate->repaintItem(this);
 	})
@@ -642,6 +644,13 @@ void Photo::maybeClearSensitiveSpoiler() {
 	}
 }
 
+void Photo::maybeClearSpoiler() {
+	if (_spoiler && !_sensitiveSpoiler) {
+		clearSpoiler();
+		_link = makeOpenPhotoHandler();
+	}
+}
+
 void Photo::itemDataChanged() {
 	const auto pinned = _storyShowPinned && parent()->isPinned();
 	const auto hidden = _storyShowHidden && !parent()->storyInProfile();
@@ -677,7 +686,8 @@ Video::Video(
 , _origin(std::move(options.origin))
 , _duration(Ui::FormatDurationText(_data->duration() / 1000))
 , _durationw(st::normalFont->width(_duration))
-, _spoiler((options.spoiler || parent->isMediaSensitive())
+, _spoiler(((options.spoiler && !Caelestia::Bool(u"auto_reveal_spoilers"_q))
+		|| parent->isMediaSensitive())
 	? std::make_unique<Ui::SpoilerAnimation>([=] {
 		delegate->repaintItem(this);
 	})
@@ -953,6 +963,13 @@ void Video::clearSpoiler() {
 
 void Video::maybeClearSensitiveSpoiler() {
 	if (_sensitiveSpoiler) {
+		clearSpoiler();
+		setDocumentLinks(_data);
+	}
+}
+
+void Video::maybeClearSpoiler() {
+	if (_spoiler && !_sensitiveSpoiler) {
 		clearSpoiler();
 		setDocumentLinks(_data);
 	}
@@ -1374,6 +1391,9 @@ void Voice::updateName() {
 			.session = &parent()->history()->session(),
 			.repaint = [=] { delegate()->repaintItem(this); },
 		}));
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q) && _caption.hasSpoilers()) {
+		_caption.setSpoilerRevealed(true, anim::type::instant);
+	}
 }
 
 bool Voice::updateStatusText() {

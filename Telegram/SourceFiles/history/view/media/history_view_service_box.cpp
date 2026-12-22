@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_service_box.h"
 
+#include "caelestia/caelestia_config.h"
 #include "core/ui_integration.h"
 #include "data/data_session.h"
 #include "history/view/media/history_view_sticker_player_abstract.h"
@@ -425,6 +426,9 @@ bool ServiceBox::customInfoLayout() const {
 }
 
 void ServiceBox::hideSpoilers() {
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+		return;
+	}
 	_subtitle.setSpoilerRevealed(false, anim::type::instant);
 }
 

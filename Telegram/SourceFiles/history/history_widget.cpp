@@ -11998,6 +11998,10 @@ void HistoryWidget::updateReplyEditText(not_null<HistoryItem*> item) {
 		text,
 		Ui::DialogTextOptions(),
 		context);
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+		&& _replyEditMsgText.hasSpoilers()) {
+		_replyEditMsgText.setSpoilerRevealed(true, anim::type::instant);
+	}
 	if (fieldOrDisabledShown() || isRecording()) {
 		_fieldBarCancel->show();
 		updateMouseTracking();

@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_chat_participants.h"
 #include "api/api_compose_with_ai.h"
 #include "api/api_forward_reply.h"
+#include "caelestia/caelestia_config.h"
 #include "api/api_global_privacy.h"
 #include "apiwrap.h"
 #include "base/platform/base_platform_info.h"
@@ -666,6 +667,10 @@ void FieldHeader::updateShownMessageText() {
 			: quote),
 		Ui::DialogTextOptions(),
 		context);
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+		&& _shownMessageText.hasSpoilers()) {
+		_shownMessageText.setSpoilerRevealed(true, anim::type::instant);
+	}
 }
 
 void FieldHeader::customEmojiRepaint() {

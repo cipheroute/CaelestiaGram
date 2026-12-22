@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/unixtime.h"
 #include "base/unixtime.h"
 #include "calls/calls_instance.h"
+#include "caelestia/caelestia_config.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/ui_integration.h" // TextContext
@@ -848,6 +849,9 @@ bool TodoList::hasHeavyPart() const {
 }
 
 void TodoList::hideSpoilers() {
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+		return;
+	}
 	if (_title.hasSpoilers()) {
 		_title.setSpoilerRevealed(false, anim::type::instant);
 	}

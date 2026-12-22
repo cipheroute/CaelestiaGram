@@ -493,7 +493,8 @@ void Reply::update(
 		text,
 		_multiline ? Ui::ItemTextDefaultOptions() : Ui::DialogTextOptions(),
 		helper.context());
-	if (view->context() == Context::MediaEditor) {
+	if (view->context() == Context::MediaEditor
+		|| Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
 		_text.setSpoilerRevealed(true, anim::type::instant);
 	}
 

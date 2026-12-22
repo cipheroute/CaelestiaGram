@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/send_files_box_reply_header.h"
 
 #include "apiwrap.h"
+#include "caelestia/caelestia_config.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "core/ui_integration.h"
 #include "data/data_changes.h"
@@ -183,6 +184,10 @@ void ReplyPillHeader::updateShownMessageText() {
 			: quote),
 		Ui::DialogTextOptions(),
 		context);
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+		&& _shownMessageText.hasSpoilers()) {
+		_shownMessageText.setSpoilerRevealed(true, anim::type::instant);
+	}
 }
 
 void ReplyPillHeader::customEmojiRepaint() {

@@ -2919,6 +2919,7 @@ void BuildChatsContent(SectionBuilder &builder) {
 	AddConfigToggle(builder, u"caelestia/forward-count"_q, u"forward_count"_q, Loc(u"Счётчик пересылок под постами"_q, u"Forwards counter under posts"_q), { u"forward"_q, u"пересылки"_q }, true);
 	AddConfigToggle(builder, u"caelestia/no-rounding"_q, u"disable_number_rounding"_q, Loc(u"Точные числа без округления (1243 вместо 1.2K)"_q, u"Exact numbers without rounding (1243 instead of 1.2K)"_q), { u"numbers"_q, u"rounding"_q });
 	AddConfigToggle(builder, u"caelestia/poll-results"_q, u"poll_results_before_voting"_q, Loc(u"Результаты опросов до голосования"_q, u"Poll results before voting"_q), { u"poll"_q, u"опрос"_q }, true);
+	AddConfigToggle(builder, u"caelestia/auto-reveal-spoilers"_q, u"auto_reveal_spoilers"_q, Loc(u"Автоматически открывать спойлеры"_q, u"Auto-reveal spoilers"_q), { u"spoiler"_q, u"спойлер"_q, u"спойлеры"_q, u"reveal"_q });
 	AddConfigToggle(builder, u"caelestia/inline-math"_q, u"inline_math"_q, Loc(u"Вычислять математику в вводе (2+2=)"_q, u"Evaluate math in input (2+2=)"_q), { u"math"_q, u"калькулятор"_q }, true);
 	AddConfigToggle(builder, u"caelestia/hide-share"_q, u"hide_share_button"_q, Loc(u"Скрыть кнопку «Поделиться» рядом с постами"_q, u"Hide «Share» button next to posts"_q), { u"share"_q, u"поделиться"_q });
 	AddConfigToggle(builder, u"caelestia/hide-react-priv"_q, u"hide_reactions_private"_q, Loc(u"Скрыть реакции в ЛС"_q, u"Hide reactions in DMs"_q), { u"reactions"_q, u"реакции"_q });

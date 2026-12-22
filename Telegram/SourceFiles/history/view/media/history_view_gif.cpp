@@ -255,6 +255,12 @@ Gif::Gif(
 
 	if (_spoiler) {
 		createSpoilerLink(_spoiler.get());
+		if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+			&& !_sensitiveSpoiler
+			&& !_ttlCover
+			&& !IsHiddenRoundMessage(_parent)) {
+			_spoiler->revealed = true;
+		}
 	}
 
 	if ((_dataMedia = _data->activeMediaView())) {
@@ -2105,7 +2111,11 @@ bool Gif::uploading() const {
 }
 
 void Gif::hideSpoilers() {
-	if (_spoiler) {
+	if (_spoiler
+		&& (!Caelestia::Bool(u"auto_reveal_spoilers"_q)
+			|| _sensitiveSpoiler
+			|| _ttlCover
+			|| IsHiddenRoundMessage(_parent))) {
 		_spoiler->revealed = false;
 	}
 }

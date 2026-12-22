@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/qt/qt_key_modifiers.h"
 #include "base/unixtime.h"
+#include "caelestia/caelestia_config.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/ui_integration.h"
@@ -647,6 +648,10 @@ QSize WebPage::countOptimalSize() {
 			text,
 			Ui::WebpageTextDescriptionOptions(),
 			context);
+		if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+			&& _description.hasSpoilers()) {
+			_description.setSpoilerRevealed(true, anim::type::instant);
+		}
 	}
 	const auto siteName = _data->displayedSiteName();
 	if (!siteName.isEmpty()) {

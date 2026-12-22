@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "iv/markdown/iv_markdown_article.h"
 
 #include "base/algorithm.h"
+#include "caelestia/caelestia_config.h"
 #include "data/data_file_click_handler.h"
 #include "iv/markdown/iv_markdown_article_caption_hit.h"
 #include "iv/markdown/iv_markdown_article_layout_structure.h"
@@ -3242,7 +3243,7 @@ void ClearColorizedFormulaImages(std::vector<LaidOutBlock> *blocks) {
 }
 
 void HideLeafSpoilers(Ui::Text::String *leaf) {
-	if (leaf->hasSpoilers()) {
+	if (leaf->hasSpoilers() && !Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
 		leaf->setSpoilerRevealed(false, anim::type::instant);
 	}
 }

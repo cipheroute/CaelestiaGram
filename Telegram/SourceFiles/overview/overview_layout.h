@@ -88,6 +88,8 @@ public:
 
 	virtual void maybeClearSensitiveSpoiler() {
 	}
+	virtual void maybeClearSpoiler() {
+	}
 
 protected:
 	[[nodiscard]] not_null<HistoryItem*> parent() const {
@@ -234,6 +236,7 @@ public:
 	void clearHeavyPart() override;
 
 	void maybeClearSensitiveSpoiler() override;
+	void maybeClearSpoiler() override;
 
 private:
 	void ensureDataMediaCreated() const;
@@ -352,6 +355,7 @@ public:
 	void clearSpoiler() override;
 
 	void maybeClearSensitiveSpoiler() override;
+	void maybeClearSpoiler() override;
 
 protected:
 	float64 dataProgress() const override;

@@ -269,6 +269,12 @@ void Photo::create(FullMsgId contextId, PeerData *chat) {
 	}
 	if (_spoiler) {
 		createSpoilerLink(_spoiler.get());
+		if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+			&& !_data->extendedMediaPreview()
+			&& !_sensitiveSpoiler
+			&& !_ttlCover) {
+			_spoiler->revealed = true;
+		}
 	}
 	_purchasedPriceTag = hasPurchasedTag() ? 1 : 0;
 }
@@ -1299,7 +1305,11 @@ bool Photo::videoAutoplayEnabled() const {
 }
 
 void Photo::hideSpoilers() {
-	if (_spoiler) {
+	if (_spoiler
+		&& (!Caelestia::Bool(u"auto_reveal_spoilers"_q)
+			|| _data->extendedMediaPreview()
+			|| _sensitiveSpoiler
+			|| _ttlCover)) {
 		_spoiler->revealed = false;
 	}
 }

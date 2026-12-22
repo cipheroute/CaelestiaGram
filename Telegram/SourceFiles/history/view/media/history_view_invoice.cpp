@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_invoice.h"
 
+#include "caelestia/caelestia_config.h"
 #include "data/data_media_types.h"
 #include "history/view/media/history_view_media_common.h"
 #include "history/view/media/history_view_photo.h"
@@ -101,6 +102,10 @@ void Invoice::fillFromData(not_null<Data::Invoice*> invoice) {
 			st::webPageDescriptionStyle,
 			invoice->description,
 			Ui::WebpageTextDescriptionOptions());
+		if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+			&& _description.hasSpoilers()) {
+			_description.setSpoilerRevealed(true, anim::type::instant);
+		}
 	}
 	if (!invoice->title.isEmpty()) {
 		_title.setText(

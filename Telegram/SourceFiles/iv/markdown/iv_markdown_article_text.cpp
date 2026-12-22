@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_bot.h"
 #include "base/weak_ptr.h"
+#include "caelestia/caelestia_config.h"
 #include "core/click_handler_types.h"
 #include "iv/markdown/iv_markdown_article_layout_blocks.h"
 #include "iv/markdown/iv_markdown_button_row.h"
@@ -1386,6 +1387,9 @@ void SetTextLeafSpoilerLinkFilter(
 		Fn<bool(const ClickContext&)> spoilerLinkFilter) {
 	if (!leaf->hasSpoilers()) {
 		return;
+	}
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+		leaf->setSpoilerRevealed(true, anim::type::instant);
 	}
 	if (spoilerLinkFilter) {
 		leaf->setSpoilerLinkFilter(std::move(spoilerLinkFilter));

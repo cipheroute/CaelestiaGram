@@ -1189,7 +1189,8 @@ void EditCaptionBox::updateBoxSize() {
 	auto footerHeight = 0;
 	footerHeight += st::normalFont->height + errorTopSkip();
 	if (_field) {
-		footerHeight += st::boxPhotoCaptionSkip + _field->height();
+		const auto captionSkip = st::boxPhotoCaptionSkip + style::ConvertScale(6);
+		footerHeight += captionSkip + _field->height();
 	}
 	if (_controls && !_controls->isHidden()) {
 		footerHeight += _controls->heightNoMargins();
@@ -1223,10 +1224,11 @@ void EditCaptionBox::resizeEvent(QResizeEvent *e) {
 
 	const auto errorHeight = st::normalFont->height + errorTopSkip();
 	auto bottom = height();
+	const auto captionSkip = st::boxPhotoCaptionSkip + style::ConvertScale(6);
 	{
 		const auto resultScrollHeight = bottom
 			- _field->height()
-			- st::boxPhotoCaptionSkip
+			- captionSkip
 			- (_controls->isHidden() ? 0 : _controls->heightNoMargins())
 			- st::boxPhotoPadding.top()
 			- errorHeight;
@@ -1243,12 +1245,13 @@ void EditCaptionBox::resizeEvent(QResizeEvent *e) {
 	_field->moveToLeft(
 		st::boxPhotoPadding.left(),
 		bottom - _field->height());
-	bottom -= st::boxPhotoCaptionSkip + _field->height();
+	bottom -= captionSkip + _field->height();
 
 	_emojiToggle->moveToLeft(
 		(st::boxPhotoPadding.left()
 			+ st::sendMediaPreviewSize
-			- _emojiToggle->width()),
+			- _emojiToggle->width()
+			- style::ConvertScale(6)),
 		_field->y() + st::boxAttachEmojiTop);
 	_emojiToggle->update();
 

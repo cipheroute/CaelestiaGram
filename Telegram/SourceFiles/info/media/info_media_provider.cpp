@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/media/info_media_provider.h"
 
 #include "apiwrap.h"
+#include "caelestia/caelestia_config.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_document.h"
@@ -70,6 +71,16 @@ Provider::Provider(not_null<AbstractController*> controller)
 		if (ranges::contains(changed, sensitive.reason)) {
 			for (auto &[id, layout] : _layouts) {
 				layout.item->maybeClearSensitiveSpoiler();
+			}
+		}
+	}, _lifetime);
+
+	Caelestia::Config::Instance().boolChanges(
+		u"auto_reveal_spoilers"_q
+	) | rpl::skip(1) | rpl::on_next([=](bool enabled) {
+		if (enabled) {
+			for (auto &[id, layout] : _layouts) {
+				layout.item->maybeClearSpoiler();
 			}
 		}
 	}, _lifetime);

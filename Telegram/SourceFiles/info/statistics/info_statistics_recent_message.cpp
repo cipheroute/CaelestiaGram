@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/statistics/info_statistics_recent_message.h"
 
 #include "base/unixtime.h"
+#include "caelestia/caelestia_config.h"
 #include "core/ui_integration.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
@@ -92,7 +93,12 @@ MessagePreview::MessagePreview(
 			.session = &item->history()->session(),
 			.repaint = [=] { update(); },
 		}));
-	if (item->media() && item->media()->hasSpoiler()) {
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q) && _text.hasSpoilers()) {
+		_text.setSpoilerRevealed(true, anim::type::instant);
+	}
+	if (item->media()
+		&& item->media()->hasSpoiler()
+		&& !Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
 		_spoiler = std::make_unique<Ui::SpoilerAnimation>([=] { update(); });
 	}
 	if (_preview.isNull()) {

@@ -1085,7 +1085,7 @@ storiesReportBox: ReportBox(defaultReportBox) {
 	}
 	label: storiesBoxLabel;
 	field: InputField(storiesBoxInputField) {
-		textMargins: margins(1px, 26px, 1px, 4px);
+		textMargins: margins(16px, 11px, 16px, 13px);
 		heightMax: 116px;
 	}
 	divider: groupCallDividerLabel;

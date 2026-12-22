@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/base_platform_last_input.h"
 #include "base/call_delayed.h"
 #include "base/qt_signal_producer.h"
+#include "caelestia/caelestia_config.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
 #include "chat_helpers/message_field.h"
 #include "core/application.h"
@@ -996,6 +997,7 @@ void Notification::updateNotifyDisplay() {
 							lt_count,
 							_forwardedCount))
 						: QString()));
+			const auto spoilerLoginCode = options.spoilerLoginCode;
 			const auto options = TextParseOptions{
 				(TextParseColorized
 					| TextParseMarkdown
@@ -1013,6 +1015,11 @@ void Notification::updateNotifyDisplay() {
 				text,
 				options,
 				context);
+			if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+				&& !spoilerLoginCode
+				&& _textCache.hasSpoilers()) {
+				_textCache.setSpoilerRevealed(true, anim::type::instant);
+			}
 			_textRect = r;
 			paintText(p);
 			if (!_textCache.hasPersistentAnimation() && !_topic) {

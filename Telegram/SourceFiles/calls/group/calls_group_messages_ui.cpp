@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/premium_preview_box.h"
 #include "calls/group/ui/calls_group_stars_coloring.h"
 #include "calls/group/calls_group_messages.h"
+#include "caelestia/caelestia_config.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
 #include "chat_helpers/message_field.h"
@@ -723,6 +724,9 @@ void MessagesUi::setContent(MessageView &entry) {
 		entry.text.setLink(1, entry.fromLink);
 	}
 	if (entry.text.hasSpoilers()) {
+		if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+			entry.text.setSpoilerRevealed(true, anim::type::instant);
+		}
 		const auto id = entry.id;
 		const auto guard = base::make_weak(_messages);
 		entry.text.setSpoilerLinkFilter([=](const ClickContext &context) {
@@ -733,7 +737,9 @@ void MessagesUi::setContent(MessageView &entry) {
 				_views,
 				_revealedSpoilerId,
 				&MessageView::id);
-			if (i != end(_views) && _revealedSpoilerId != id) {
+			if (i != end(_views)
+				&& _revealedSpoilerId != id
+				&& !Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
 				i->text.setSpoilerRevealed(false, anim::type::normal);
 			}
 			_revealedSpoilerId = id;

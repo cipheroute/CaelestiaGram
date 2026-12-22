@@ -46,7 +46,17 @@ namespace {
 			? TextWithEntities{ Caelestia::Streamer::DemoMessageText(item->id.bare) }
 			: Caelestia::Streamer::HideTextOf(peer)
 			? TextWithEntities{ Caelestia::Streamer::PlaceholderName() }
-			: item->inReplyText(),
+			: [&] {
+				auto text = item->inReplyText();
+				if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+					text.entities.erase(
+						ranges::remove_if(text.entities, [](const EntityInText &e) {
+							return e.type() == EntityType::Spoiler;
+						}),
+						text.entities.end());
+				}
+				return text;
+			}(),
 		.context = Core::TextContext({
 			.session = &item->history()->session(),
 			.repaint = std::move(repaint),
@@ -151,7 +161,8 @@ QImage PreviewImage::image(int size) {
 			Caelestia::Streamer::ActiveValue() | rpl::skip(1) | rpl::to_empty,
 			Caelestia::Config::Instance().changes(
 			) | rpl::filter([](const QString &key) {
-				return key.startsWith(u"streamer_"_q);
+				return key.startsWith(u"streamer_"_q)
+					|| key == u"auto_reveal_spoilers"_q;
 			}) | rpl::to_empty
 		) | rpl::map([=]() -> rpl::producer<Ui::MessageBarContent> {
 			const auto media = item->media();

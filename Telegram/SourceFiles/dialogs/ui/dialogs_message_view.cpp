@@ -189,7 +189,8 @@ void MessageView::prepare(
 			_topics->prepare(item->sublistPeerId(), customEmojiRepaint);
 		}
 	}
-	if (_textCachedFor == item.get()) {
+	const auto autoReveal = Caelestia::Bool(u"auto_reveal_spoilers"_q);
+	if (_textCachedFor == item.get() && _autoRevealSpoilers == autoReveal) {
 		_unreadMedia = item->isUnreadMedia();
 		return;
 	}
@@ -329,6 +330,16 @@ void MessageView::prepare(
 		std::move(textToCache),
 		DialogTextOptions(),
 		std::move(context));
+	_autoRevealSpoilers = autoReveal;
+	const auto isLoginCodeChat = !item->out()
+		&& (history->peer->isNotificationsUser()
+			|| history->peer->isVerifyCodes());
+	_textSpoilerRevealed = autoReveal
+		&& !isLoginCodeChat
+		&& _textCache.hasSpoilers();
+	if (_textSpoilerRevealed) {
+		_textCache.setSpoilerRevealed(true, anim::type::instant);
+	}
 	_textCachedFor = item;
 	_unreadMedia = item->isUnreadMedia();
 	_imagesCache = std::move(preview.images);
@@ -408,7 +419,7 @@ int MessageView::countWidth() const {
 
 bool MessageView::hasAnimatedContent() const {
 	if (_textCache.hasCustomEmoji()
-		|| _textCache.hasSpoilers()
+		|| (_textCache.hasSpoilers() && !_textSpoilerRevealed)
 		|| _senderCache.hasCustomEmoji()) {
 		return true;
 	}

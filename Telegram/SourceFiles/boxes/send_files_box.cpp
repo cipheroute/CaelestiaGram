@@ -2715,7 +2715,8 @@ void SendFilesBox::refreshTitleText() {
 void SendFilesBox::updateBoxSize() {
 	auto footerHeight = 0;
 	if (!_caption->isHidden()) {
-		footerHeight += st::boxPhotoCaptionSkip + _caption->height();
+		const auto captionSkip = st::boxPhotoCaptionSkip + style::ConvertScale(6);
+		footerHeight += captionSkip + _caption->height();
 	}
 	footerHeight += _replyHeaderHeight.current();
 	const auto pairs = std::array<std::pair<RpWidget*, int>, 4>{ {
@@ -2773,17 +2774,19 @@ void SendFilesBox::resizeEvent(QResizeEvent *e) {
 void SendFilesBox::updateControlsGeometry() {
 	auto bottom = height();
 	if (!_caption->isHidden()) {
+		const auto captionSkip = st::boxPhotoCaptionSkip + style::ConvertScale(6);
 		_caption->resize(st::sendMediaPreviewSize, _caption->height());
 		_caption->moveToLeft(
 			st::boxPhotoPadding.left(),
 			bottom - _caption->height());
-		bottom -= st::boxPhotoCaptionSkip + _caption->height();
+		bottom -= captionSkip + _caption->height();
 
 		if (_emojiToggle) {
 			_emojiToggle->moveToLeft(
 				(st::boxPhotoPadding.left()
 					+ st::sendMediaPreviewSize
-					- _emojiToggle->width()),
+					- _emojiToggle->width()
+					- style::ConvertScale(6)),
 				_caption->y() + st::boxAttachEmojiTop);
 			_emojiToggle->update();
 		}

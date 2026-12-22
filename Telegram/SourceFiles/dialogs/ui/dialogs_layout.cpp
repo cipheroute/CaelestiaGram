@@ -133,6 +133,16 @@ const auto kPsaBadgePrefix = "cloud_lng_badge_psa_";
 		&& !history->amMonoforumAdmin();
 }
 
+[[nodiscard]] int RowRightPadding(const PaintContext &context) {
+	const auto base = context.st->padding.right();
+	const auto pillRows = context.search
+		|| Caelestia::ThemeManager::Instance().pillDialogs();
+	if (!pillRows) {
+		return base;
+	}
+	return std::max(base, style::ConvertScale(16));
+}
+
 void PaintRowTopRight(
 		QPainter &p,
 		const QString &text,
@@ -395,7 +405,7 @@ int PaintWideCounter(
 		p,
 		context,
 		badgesState,
-		context.width - context.st->padding.right(),
+		context.width - RowRightPadding(context),
 		top,
 		displayPinnedIcon,
 		texttop,
@@ -534,11 +544,10 @@ void PaintStreamerNameBar(
 	if (context.narrow) {
 		return;
 	}
-	const auto st = context.st;
 	const auto left = rectForName.left();
 	const auto maxW = std::max(
 		0,
-		std::min(rectForName.width(), context.width - left - st->padding.right()));
+		std::min(rectForName.width(), context.width - left - RowRightPadding(context)));
 	if (maxW <= 0) {
 		return;
 	}
@@ -1152,7 +1161,7 @@ void PaintStreamerRow(
 	}
 
 	const auto left = st->nameLeft;
-	const auto available = context.width - left - st->padding.right();
+	const auto available = context.width - left - RowRightPadding(context);
 	if (available <= 0) {
 		return;
 	}
@@ -1202,7 +1211,7 @@ void PaintStreamerRow(
 			Caelestia::Streamer::PaintRedactedBar(
 				p,
 				QRectF(
-					context.width - st->padding.right() - dateW,
+					context.width - RowRightPadding(context) - dateW,
 					st->nameTop + (st::semiboldFont->height - dateH) / 2.0,
 					dateW,
 					dateH),
@@ -1446,7 +1455,7 @@ void PaintRow(
 			0.0,
 			float64(childListSlide
 				? context.width
-				: (context.width - context.st->padding.right())) - clipLeft);
+				: (context.width - RowRightPadding(context))) - clipLeft);
 		const auto clipH = std::max<float64>(
 			0.0,
 			float64(geometry.height())
@@ -1462,7 +1471,7 @@ void PaintRow(
 		}
 	}
 
-	auto namewidth = context.width - nameleft - context.st->padding.right();
+	auto namewidth = context.width - nameleft - RowRightPadding(context);
 	auto rectForName = QRect(
 		nameleft,
 		compactChats
@@ -1625,7 +1634,7 @@ void PaintRow(
 				context.selected);
 			icon.paint(
 				p,
-				context.width - context.st->padding.right() - icon.width(),
+				context.width - RowRightPadding(context) - icon.width(),
 				texttop,
 				context.width);
 			availableWidth -= icon.width() + st::dialogsUnreadPadding;
@@ -1696,6 +1705,10 @@ void PaintRow(
 					std::move(draftText),
 					DialogTextOptions(),
 					context);
+				if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+					&& cache.hasSpoilers()) {
+					cache.setSpoilerRevealed(true, anim::type::instant);
+				}
 			}
 			p.setPen(context.active
 				? st::dialogsTextFgActive
@@ -1737,7 +1750,7 @@ void PaintRow(
 				st::dialogsPinnedIcon,
 				context.active,
 				context.selected);
-			icon.paint(p, context.width - context.st->padding.right() - icon.width(), texttop, context.width);
+			icon.paint(p, context.width - RowRightPadding(context) - icon.width(), texttop, context.width);
 			availableWidth -= icon.width() + st::dialogsUnreadPadding;
 		}
 
@@ -1810,7 +1823,7 @@ void PaintRow(
 				context.selected);
 			icon.paint(
 				p,
-				context.width - context.st->padding.right() - icon.width(),
+				context.width - RowRightPadding(context) - icon.width(),
 				texttop,
 				context.width);
 		}

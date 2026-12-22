@@ -4442,6 +4442,9 @@ void OverlayWidget::refreshCaption() {
 			: Ui::ItemTextDefaultOptions()),
 		context);
 	if (_caption.hasSpoilers()) {
+		if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+			_caption.setSpoilerRevealed(true, anim::type::instant);
+		}
 		const auto weak = base::make_weak(widget());
 		_caption.setSpoilerLinkFilter([=](const ClickContext &context) {
 			return (weak != nullptr);

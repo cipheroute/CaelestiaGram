@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/stories/media_stories_caption_full_view.h"
 
 #include "base/event_filter.h"
+#include "caelestia/caelestia_config.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "core/ui_integration.h"
 #include "media/stories/media_stories_controller.h"
@@ -34,7 +35,14 @@ CaptionFullView::CaptionFullView(not_null<Controller*> controller)
 			+ _controller->repostCaptionPadding()))))
 , _text(_wrap->entity()) {
 	using namespace Media::View;
-	const auto text = StripQuoteEntities(controller->captionText());
+	auto text = StripQuoteEntities(controller->captionText());
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+		text.entities.erase(
+			ranges::remove_if(text.entities, [](const EntityInText &e) {
+				return e.type() == EntityType::Spoiler;
+			}),
+			text.entities.end());
+	}
 	_text->setMarkedText(text, Core::TextContext({
 		.session = &controller->uiShow()->session(),
 	}));

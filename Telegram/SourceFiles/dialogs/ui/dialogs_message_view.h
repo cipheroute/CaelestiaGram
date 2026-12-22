@@ -111,6 +111,8 @@ private:
 	mutable QRect _lastPaintGeometry;
 	mutable bool _hasPlainLinkAtBegin = false;
 	mutable bool _unreadMedia = false;
+	mutable bool _autoRevealSpoilers = false;
+	mutable bool _textSpoilerRevealed = false;
 
 };
 

@@ -1402,7 +1402,7 @@ void Element::checkSpecialOnlyEmoji() {
 }
 
 void Element::hideSpoilers() {
-	if (_text.hasSpoilers()) {
+	if (_text.hasSpoilers() && !Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
 		_text.setSpoilerRevealed(false, anim::type::instant);
 	}
 	if (_media) {

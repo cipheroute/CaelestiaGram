@@ -119,7 +119,10 @@ void SetupCaptionFieldInBox(
 		box,
 		controller,
 		emojiPanel,
-		st::sendGifWithCaptionEmojiPosition);
+		QPoint(
+			-st::defaultComposeFiles.emoji.inner.width - style::ConvertScale(6),
+			st::boxAttachEmojiTop),
+		false);
 	emojiButton->show();
 
 	const auto session = &controller->session();

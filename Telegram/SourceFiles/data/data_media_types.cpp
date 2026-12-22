@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/random.h"
 #include "boxes/send_credits_box.h" // CreditsEmoji.
 #include "calls/calls_instance.h"
+#include "caelestia/caelestia_config.h"
 #include "chat_helpers/stickers_dice_pack.h" // Stickers::DicePacks::IsSlot.
 #include "chat_helpers/stickers_gift_box_pack.h"
 #include "core/application.h"
@@ -779,7 +780,8 @@ bool Media::hasSpoiler() const {
 }
 
 bool Media::hasSpoilerForPreview() const {
-	return hasSpoiler() || ttlSeconds();
+	return (hasSpoiler() && !Caelestia::Bool(u"auto_reveal_spoilers"_q))
+		|| ttlSeconds();
 }
 
 crl::time Media::ttlSeconds() const {

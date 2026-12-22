@@ -1437,7 +1437,7 @@ boxAttachEmoji: EmojiButton(historyAttachEmoji) {
 		rippleAreaSize: 0px;
 	}
 }
-boxAttachEmojiTop: 20px;
+boxAttachEmojiTop: 5px;
 
 historySendIcon: icon {{ "chat/input_send", historySendIconFg }};
 historySendIconOver: icon {{ "chat/input_send", historySendIconFgOver }};
@@ -1586,7 +1586,7 @@ importantTooltipHide: IconButton(defaultIconButton) {
 	iconOver: icon {{ "calls/video_tooltip", importantTooltipFg }};
 	ripple: emptyRippleAnimation;
 }
-boxAiComposeButtonPosition: point(0px, -4px);
+boxAiComposeButtonPosition: point(-6px, -6px);
 
 defaultComposeFilesMenu: IconButton(defaultIconButton) {
 	width: 48px;
@@ -1601,9 +1601,20 @@ defaultComposeFilesMenu: IconButton(defaultIconButton) {
 	ripple: defaultRippleAnimationBgOver;
 }
 defaultComposeFilesField: InputField(defaultInputField) {
-	textMargins: margins(1px, 26px, 31px, 4px);
+	textMargins: margins(16px, 11px, 44px, 13px);
+	textAlign: align(left);
+	heightMin: 42px;
 	heightMax: 158px;
 	style: historyTextStyle;
+	placeholderFg: placeholderFg;
+	placeholderFgActive: placeholderFgActive;
+	placeholderFgError: placeholderFgActive;
+	placeholderMargins: margins(0px, 0px, 0px, 0px);
+	placeholderAlign: align(topleft);
+	placeholderScale: 0.;
+	placeholderFont: normalFont;
+	placeholderShift: -50px;
+	duration: 100;
 }
 defaultComposeFiles: ComposeFiles {
 	check: defaultCheck;

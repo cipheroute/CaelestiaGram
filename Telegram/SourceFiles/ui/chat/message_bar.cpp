@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/message_bar.h"
 
+#include "caelestia/caelestia_config.h"
 #include "styles/palette.h"
 #include "ui/image/image_prepare.h"
 #include "ui/text/text_options.h"
@@ -218,6 +219,9 @@ void MessageBar::updateFromContent(MessageBarContent &&content) {
 		_content.text,
 		Ui::DialogTextOptions(),
 		_content.context);
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q) && _text.hasSpoilers()) {
+		_text.setSpoilerRevealed(true, anim::type::instant);
+	}
 	if (_content.preview) {
 		_content.preview->subscribeToUpdates(crl::guard(&_widget, [=] {
 			// May be called from inside SpoilerAnimationManager's loop,

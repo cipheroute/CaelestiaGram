@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_text_helper.h"
 
 #include "base/weak_ptr.h"
+#include "caelestia/caelestia_config.h"
 #include "core/click_handler_types.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/data_document.h"
@@ -21,7 +22,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace HistoryView {
 
 void InitElementTextPart(not_null<Element*> view, Ui::Text::String &text) {
-	if (view->context() == Context::MediaEditor) {
+	if (view->context() == Context::MediaEditor
+		|| Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
 		text.setSpoilerRevealed(true, anim::type::instant);
 	}
 	if (text.hasSpoilers()) {

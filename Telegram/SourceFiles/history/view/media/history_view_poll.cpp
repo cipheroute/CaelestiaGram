@@ -4478,6 +4478,9 @@ void Poll::clickHandlerPressedChanged(
 }
 
 void Poll::hideSpoilers() {
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+		return;
+	}
 	if (_headerPart->_description.hasSpoilers()) {
 		_headerPart->_description.setSpoilerRevealed(
 			false,

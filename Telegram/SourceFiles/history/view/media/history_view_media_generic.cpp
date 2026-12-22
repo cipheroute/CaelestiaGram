@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_media_generic.h"
 
+#include "caelestia/caelestia_config.h"
 #include "data/data_document.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
@@ -430,6 +431,9 @@ MediaGenericTextPart::MediaGenericTextPart(
 		text,
 		kMarkupTextOptions,
 		context);
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q) && _text.hasSpoilers()) {
+		_text.setSpoilerRevealed(true, anim::type::instant);
+	}
 	for (const auto &[index, link] : links) {
 		_text.setLink(index, link);
 	}

@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_transcribes.h"
 #include "apiwrap.h"
 #include "base/random.h"
+#include "caelestia/caelestia_config.h"
 #include "core/click_handler_types.h" // kDocumentFilenameTooltipProperty.
 #include "data/data_document.h"
 #include "data/data_document_media.h"
@@ -2139,6 +2140,9 @@ void Document::parentTextUpdated() {
 }
 
 void Document::hideSpoilers() {
+	if (Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
+		return;
+	}
 	if (const auto captioned = Get<HistoryDocumentCaptioned>()) {
 		captioned->caption.setSpoilerRevealed(false, anim::type::instant);
 	}

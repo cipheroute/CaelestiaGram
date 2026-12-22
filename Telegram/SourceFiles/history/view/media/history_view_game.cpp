@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_game.h"
 
+#include "caelestia/caelestia_config.h"
 #include "core/ui_integration.h"
 #include "data/data_game.h"
 #include "data/data_media_types.h"
@@ -48,6 +49,10 @@ Game::Game(
 			consumed,
 			Ui::ItemTextOptions(parent->data()),
 			context);
+		if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+			&& _description.hasSpoilers()) {
+			_description.setSpoilerRevealed(true, anim::type::instant);
+		}
 	}
 	history()->owner().registerGameView(_data, _parent);
 }
@@ -91,6 +96,10 @@ QSize Game::countOptimalSize() {
 				st::webPageDescriptionStyle,
 				marked,
 				Ui::WebpageTextDescriptionOptions());
+			if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+				&& _description.hasSpoilers()) {
+				_description.setSpoilerRevealed(true, anim::type::instant);
+			}
 			if (!_attach) {
 				_description.updateSkipBlock(
 					_parent->skipBlockWidth(),
@@ -529,6 +538,10 @@ void Game::parentTextUpdated() {
 				consumed,
 				Ui::ItemTextOptions(_parent->data()),
 				context);
+			if (Caelestia::Bool(u"auto_reveal_spoilers"_q)
+				&& _description.hasSpoilers()) {
+				_description.setSpoilerRevealed(true, anim::type::instant);
+			}
 		} else {
 			_description = Ui::Text::String(st::msgMinWidth
 				- _st.padding.left()

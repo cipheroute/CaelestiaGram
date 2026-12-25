@@ -399,7 +399,7 @@ std::unique_ptr<Data::Media> HistoryItem::CreateMedia(
 			qs(media.vfirst_name()),
 			qs(media.vlast_name()),
 			qs(media.vphone_number()),
-			Data::SharedContact::ParseVcard(qs(media.vvcard())));
+			qs(media.vvcard()));
 	}, [&](const MTPDmessageMediaGeo &media) -> Result {
 		const auto point = Data::LocationPoint::FromMTP(media.vgeo());
 		if (!point) {
@@ -2447,6 +2447,10 @@ void HistoryItem::clearMainView() {
 void HistoryItem::applyEdition(HistoryMessageEdition &&edition) {
 	if (_isServiceMessage) {
 		return;
+	} else if (isTtlCoveredMedia()
+		&& edition.mtpReactions
+		&& !edition.useSameReactions) {
+		return;
 	}
 	history()->session().ephemeralMessages().revertAnchored(this);
 	if (isRegular() && !isService()) {
@@ -2951,7 +2955,10 @@ void HistoryItem::applySentMessage(const MTPDmessage &data) {
 	}
 	addToSharedMediaIndex();
 	setIsPinned(data.is_pinned());
-	addToMessagesIndex();
+	// Replacing media on an existing item does not extend loaded history.
+	if (!isLocalUpdateMedia()) {
+		addToMessagesIndex();
+	}
 	invalidateChatListEntry();
 	if (const auto period = data.vttl_period(); period && period->v > 0) {
 		applyTTL(data.vdate().v + period->v);
@@ -3138,15 +3145,9 @@ void HistoryItem::clearMediaAsExpired() {
 		return;
 	}
 	unarmMediaDestroy();
-	auto &owner = _history->owner();
 	const auto wasServiceMessage = _isServiceMessage;
 	if (const auto document = media->document()) {
-		document->cancel();
-		if (const auto active = document->activeMediaView()) {
-			active->setBytes(QByteArray());
-		}
-		owner.cache().remove(document->cacheKey());
-		owner.cache().remove(document->goodThumbnailCacheKey());
+		document->clearLocalCache();
 
 		applyEditionToHistoryCleared();
 		_isServiceMessage = wasServiceMessage;
@@ -4562,6 +4563,15 @@ bool HistoryItem::canUpdateDate() const {
 }
 
 void HistoryItem::applyTTL(TimeId destroyAt) {
+	if (destroyAt && isTtlCoveredMedia()) {
+		const auto selfdestruct = Get<HistoryServiceSelfDestruct>();
+		const auto armed = selfdestruct
+			? std::get_if<TimeId>(&selfdestruct->destructAt)
+			: nullptr;
+		if (armed && *armed > 0) {
+			return;
+		}
+	}
 	const auto previousDestroyAt = std::exchange(_ttlDestroyAt, destroyAt);
 	if (previousDestroyAt) {
 		_history->owner().unregisterMessageTTL(previousDestroyAt, this);
@@ -4792,6 +4802,8 @@ FullReplyTo HistoryItem::replyTo() const {
 			result.messageId = { replyToPeer, id };
 			result.quote = fields.quote;
 			result.quoteOffset = fields.quoteOffset;
+			result.todoItemId = fields.todoItemId;
+			result.pollOption = fields.pollOption;
 			result.richQuote = fields.richQuote;
 		}
 		if (const auto id = fields.storyId) {
@@ -5074,7 +5086,10 @@ const HiddenSenderInfo *HistoryItem::savedFromHiddenSenderInfo() const {
 TextWithEntities HistoryItem::notificationText(
 		NotificationTextOptions options) const {
 	auto result = [&] {
-		if (_media && !isService()) {
+		const auto unavailable = computeUnavailableReason();
+		if (!unavailable.isEmpty()) {
+			return tr::italic(unavailable);
+		} else if (_media && !isService()) {
 			return _media->notificationText();
 		}
 		const auto request = Get<HistoryServiceTonConnectRequest>();
@@ -5123,7 +5138,10 @@ ItemPreview HistoryItem::toPreview(ToPreviewOptions options) const {
 	}
 
 	auto result = [&]() -> ItemPreview {
-		if (_media) {
+		const auto unavailable = computeUnavailableReason();
+		if (!unavailable.isEmpty()) {
+			return { .text = tr::italic(unavailable) };
+		} else if (_media) {
 			return _media->toPreview(options);
 		} else if (!emptyText()) {
 			return {
@@ -8667,9 +8685,12 @@ PreparedServiceText HistoryItem::preparePinnedText() {
 	auto result = PreparedServiceText();
 	auto pinned = Get<HistoryServicePinned>();
 	if (pinned && pinned->msg) {
+		const auto reason = pinned->msg->computeUnavailableReason();
 		const auto mediaText = [&] {
 			using TTL = HistoryServiceSelfDestruct;
-			if (const auto media = pinned->msg->media()) {
+			if (!reason.isEmpty()) {
+				return QString();
+			} else if (const auto media = pinned->msg->media()) {
 				return media->pinnedTextSubstring();
 			} else if (const auto selfdestruct = pinned->msg->Get<TTL>()) {
 				if (selfdestruct->type == TTL::Type::Photo) {
@@ -8683,7 +8704,9 @@ PreparedServiceText HistoryItem::preparePinnedText() {
 		result.links.push_back(fromLink());
 		result.links.push_back(pinned->lnk);
 		if (mediaText.isEmpty()) {
-			auto original = pinned->msg->translatedText();
+			auto original = reason.isEmpty()
+				? pinned->msg->translatedText()
+				: tr::italic(reason);
 			auto cutAt = 0;
 			auto limit = kPinnedMessageTextLimit;
 			auto size = original.text.size();

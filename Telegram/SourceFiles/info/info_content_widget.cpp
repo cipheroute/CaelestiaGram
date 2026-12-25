@@ -31,7 +31,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_layer_widget.h"
 #include "info/info_section_widget.h"
 #include "ui/layers/layer_widget.h"
-#include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "menu/menu_send.h"
 #include "ui/controls/swipe_handler.h"
@@ -603,7 +602,7 @@ void ContentWidget::setupFlexibleRegularScroll(
 }
 
 void ContentWidget::applyMaxVisibleHeight(int maxVisibleHeight) {
-	if (_maxVisibleHeight != maxVisibleHeight) {
+	if (_maxVisibleHeight.current() != maxVisibleHeight) {
 		_maxVisibleHeight = maxVisibleHeight;
 		update();
 	}
@@ -684,6 +683,12 @@ QRect ContentWidget::floatPlayerAvailableRect() const {
 }
 
 void ContentWidget::fillTopBarMenu(const Ui::Menu::MenuCallback &addAction) {
+	fillPeerTopBarMenu(addAction, nullptr);
+}
+
+void ContentWidget::fillPeerTopBarMenu(
+		const Ui::Menu::MenuCallback &addAction,
+		Fn<void()> restartBot) {
 	const auto peer = _controller->key().peer();
 	const auto topic = _controller->key().topic();
 	const auto sublist = _controller->key().sublist();
@@ -701,7 +706,8 @@ void ContentWidget::fillTopBarMenu(const Ui::Menu::MenuCallback &addAction) {
 				: Dialogs::Key{ peer->owner().history(peer) }),
 			.section = Dialogs::EntryState::Section::Profile,
 		},
-		addAction);
+		addAction,
+		std::move(restartBot));
 }
 
 void ContentWidget::checkBeforeCloseByEscape(Fn<void()> close) {

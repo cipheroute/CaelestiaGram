@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/chat_style.h"
 
 #include "caelestia/caelestia_config.h"
+#include "ui/chat/chat_reaction_background.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/chat/chat_theme_readability.h"
 #include "ui/image/image_prepare.h" // ImageRoundRadius
@@ -731,6 +732,7 @@ void ChatStyle::assignPalette(not_null<const style::palette*> palette) {
 		style.msgShadowCornersSmall = {};
 		style.msgShadowCornersLarge = {};
 	}
+	_reactionBackground.reset();
 	_serviceBgCornersNormal = {};
 	_serviceBgCornersInverted = {};
 	_msgBotKbOverBgAddCornersSmall = {};
@@ -1627,7 +1629,7 @@ void FillComplexEllipse(
 		QPainter &p,
 		not_null<const ChatStyle*> st,
 		QRect rect) {
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(st->msgSelectOverlay());
 	p.drawEllipse(rect);

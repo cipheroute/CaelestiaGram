@@ -45,11 +45,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item_helpers.h"
 #include "history/history_unread_things.h"
 #include "lang/lang_keys.h"
-#include "lottie/lottie_icon.h"
 #include "main/main_session.h"
 #include "storage/localstorage.h"
 #include "support/support_helper.h"
-#include "ui/text/format_values.h"
 #include "ui/text/text_options.h"
 #include "ui/text/text_utilities.h"
 #include "ui/empty_userpic.h"
@@ -414,7 +412,7 @@ int PaintWideCounter(
 }
 
 void PaintFolderEntryText(
-		Painter &p,
+		QPainter &p,
 		not_null<Data::Folder*> folder,
 		const PaintContext &context,
 		QRect rect) {
@@ -453,7 +451,7 @@ void PaintFolderEntryText(
 }
 
 void PaintCommunityEntryText(
-		Painter &p,
+		QPainter &p,
 		not_null<Data::CommunityInfo*> info,
 		const PaintContext &context,
 		QRect rect) {
@@ -535,7 +533,7 @@ void PaintDialogDate(
 }
 
 void PaintStreamerNameBar(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		const QRect &rectForName,
 		const QRect &geometry,
@@ -572,7 +570,7 @@ void PaintStreamerNameBar(
 }
 
 void PaintStreamerTextMask(
-		Painter &p,
+		QPainter &p,
 		const QRect &rect,
 		const PaintContext &context,
 		PeerData *peer,
@@ -587,7 +585,8 @@ void PaintStreamerTextMask(
 			: context.selected
 			? st::dialogsTextFgOver
 			: st::dialogsTextFg);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			rect.x(),
 			rect.y(),
 			context.width,
@@ -617,7 +616,7 @@ void PaintStreamerTextMask(
 namespace {
 
 [[nodiscard]] float64 ResolveNarrowMorph(
-		const Painter &p,
+		const QPainter &p,
 		const PaintContext &context) {
 	if (const auto *widget = dynamic_cast<const QWidget*>(p.device())) {
 		const auto v = widget->property("caelestia_narrow_morph");
@@ -628,7 +627,7 @@ namespace {
 	return context.narrow ? 1.0 : 0.0;
 }
 
-[[nodiscard]] bool IsChildListSlide(const Painter &p) {
+[[nodiscard]] bool IsChildListSlide(const QPainter &p) {
 	if (const auto *widget = dynamic_cast<const QWidget*>(p.device())) {
 		return widget->property("caelestia_child_list_slide").toBool();
 	}
@@ -638,7 +637,7 @@ namespace {
 } // namespace
 
 void PaintRowBackground(
-		Painter &p,
+		QPainter &p,
 		const QRect &rect,
 		const PaintContext &context,
 		const QBrush &baseBg,
@@ -695,7 +694,7 @@ void PaintRowBackground(
 namespace {
 
 float64 PaintRowBackgroundAnimated(
-		Painter &p,
+		QPainter &p,
 		const QRect &rect,
 		const PaintContext &context,
 		const QBrush &baseBg,
@@ -1072,7 +1071,7 @@ float64 PaintRowBackgroundAnimated(
 } // namespace
 
 void PaintStreamerRow(
-		Painter &p,
+		QPainter &p,
 		not_null<const BasicRow*> row,
 		PeerData *peer,
 		int height,
@@ -1237,7 +1236,7 @@ void PaintStreamerRow(
 
 template <typename PaintItemCallback>
 void PaintRow(
-		Painter &p,
+		QPainter &p,
 		not_null<const BasicRow*> row,
 		QRect geometry,
 		not_null<Entry*> entry,
@@ -1666,7 +1665,7 @@ void PaintRow(
 				availableWidth,
 				context.width,
 				color,
-				context.paused)) {
+				context.now)) {
 			auto &cache = thread->cloudDraftTextCache();
 			if (cache.isEmpty()) {
 				using namespace TextUtilities;
@@ -1778,7 +1777,8 @@ void PaintRow(
 			} else if (context.insideCommunity
 				&& !entry->chatListMessageKnown()) {
 				p.setPen(color);
-				p.drawTextLeft(
+				Ui::DrawTextLeft(
+					p,
 					nameleft,
 					texttop,
 					context.width,
@@ -1795,7 +1795,8 @@ void PaintRow(
 				context.now)) {
 			if (context.insideCommunity && !entry->chatListMessageKnown()) {
 				p.setPen(color);
-				p.drawTextLeft(
+				Ui::DrawTextLeft(
+					p,
 					nameleft,
 					texttop,
 					context.width,
@@ -1906,6 +1907,7 @@ void PaintRow(
 			.customEmojiRepaint = customEmojiRepaint,
 			.now = context.now,
 			.paused = context.paused,
+			.spam = (history && history->peer->isSpamMarked()),
 		});
 		rectForName.setWidth(rectForName.width() - badgeWidth);
 	};
@@ -1951,7 +1953,8 @@ void PaintRow(
 			: context.selected
 			? st::dialogsNameFgOver
 			: st::dialogsNameFg);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			rectForName.left(),
 			rectForName.top(),
 			context.width,
@@ -2098,8 +2101,13 @@ void PaintRow(
 		const auto ripple = ResolveQuickActionBg(quick->label);
 		const auto size = st::dialogsQuickActionRippleSize;
 		const auto x = geometry.width() - size;
-		quick->ripple->paint(p, x, 0, size, &ripple->c);
-		quick->rippleFg->paint(p, x, 0, size, &st::premiumButtonFg->c);
+		quick->ripple->paint(p, x, 0, geometry.width(), &ripple->c);
+		quick->rippleFg->paint(
+			p,
+			x,
+			0,
+			geometry.width(),
+			&st::premiumButtonFg->c);
 		if (quick->ripple->empty()) {
 			quick->ripple.reset();
 		}
@@ -2157,7 +2165,7 @@ const style::VerifiedBadge &VerifiedStyle(const PaintContext &context) {
 }
 
 void RowPainter::Paint(
-		Painter &p,
+		QPainter &p,
 		not_null<const Row*> row,
 		VideoUserpic *videoUserpic,
 		const PaintContext &context) {
@@ -2341,7 +2349,7 @@ void RowPainter::Paint(
 }
 
 void RowPainter::Paint(
-		Painter &p,
+		QPainter &p,
 		not_null<const FakeRow*> row,
 		const PaintContext &context) {
 	const auto item = row->item();
@@ -2504,7 +2512,7 @@ int CollapsedRowTextBaseline() {
 }
 
 void PaintCollapsedRow(
-		Painter &p,
+		QPainter &p,
 		const BasicRow &row,
 		Data::Folder *folder,
 		const QString &text,

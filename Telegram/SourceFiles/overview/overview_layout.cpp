@@ -41,7 +41,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "overview/overview_layout_delegate.h"
 #include "storage/file_upload.h"
 #include "storage/localstorage.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/effects/round_checkbox.h"
 #include "ui/effects/spoiler_mess.h"
 #include "ui/image/image.h"
@@ -202,7 +201,7 @@ private:
 	return result;
 }
 
-void PaintSensitiveTag(Painter &p, QRect r) {
+void PaintSensitiveTag(QPainter &p, QRect r) {
 	auto text = Ui::Text::String();
 	text.setText(
 		st::semiboldTextStyle,
@@ -268,7 +267,7 @@ bool ItemBase::selectionConsumesClick(QPoint) const {
 }
 
 void ItemBase::paintCheckbox(
-		Painter &p,
+		QPainter &p,
 		QPoint position,
 		bool selected,
 		const PaintContext *context) {
@@ -278,6 +277,16 @@ void ItemBase::paintCheckbox(
 	if (_check) {
 		_check->paint(p, position, _width, selected, context->selecting);
 	}
+}
+
+void ItemBase::paintBottomRightCheckbox(
+		QPainter &p,
+		bool selected,
+		const PaintContext *context) {
+	const auto checkDelta = st::overviewCheckSkip + st::overviewCheck.size;
+	const auto checkLeft = _width - checkDelta;
+	const auto checkTop = _height - checkDelta;
+	paintCheckbox(p, { checkLeft, checkTop }, selected, context);
 }
 
 const style::RoundCheckbox &ItemBase::checkboxStyle() const {
@@ -466,7 +475,11 @@ int32 Photo::resizeGetHeight(int32 width) {
 	return _height;
 }
 
-void Photo::paint(Painter &p, const QRect &clip, TextSelection selection, const PaintContext *context) {
+void Photo::paint(
+		QPainter &p,
+		const QRect &clip,
+		TextSelection selection,
+		const PaintContext *context) {
 	const auto selected = (selection == FullSelection);
 	const auto widthChanged = (_pix.width()
 		!= (_width * style::DevicePixelRatio()));
@@ -537,10 +550,7 @@ void Photo::paint(Painter &p, const QRect &clip, TextSelection selection, const 
 		icon.paint(p, _width - icon.width(), 0, _width);
 	}
 
-	const auto checkDelta = st::overviewCheckSkip + st::overviewCheck.size;
-	const auto checkLeft = _width - checkDelta;
-	const auto checkTop = _height - checkDelta;
-	paintCheckbox(p, { checkLeft, checkTop }, selected, context);
+	paintBottomRightCheckbox(p, selected, context);
 }
 
 bool Photo::elementsAnimating() const {
@@ -745,7 +755,7 @@ int32 Video::resizeGetHeight(int32 width) {
 }
 
 void Video::paint(
-		Painter &p,
+		QPainter &p,
 		const QRect &clip,
 		TextSelection selection,
 		const PaintContext *context) {
@@ -865,7 +875,13 @@ void Video::paint(
 			p.setPen(st::msgDateImgFg);
 			icon.paint(p, statusX, statusY + (st::normalFont->height - icon.height()) / 2, _width);
 			if (showText) {
-				p.drawTextLeft(statusX + icon.width() + padding.x(), statusY, _width, text, statusW - 2 * padding.x());
+				Ui::DrawTextLeft(
+					p,
+					statusX + icon.width() + padding.x(),
+					statusY,
+					_width,
+					text,
+					statusW - 2 * padding.x());
 			}
 		}
 	}
@@ -882,7 +898,7 @@ void Video::paint(
 		}
 
 		{
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.drawEllipse(inner);
 		}
 
@@ -898,10 +914,7 @@ void Video::paint(
 	}
 	p.setOpacity(1);
 
-	const auto checkDelta = st::overviewCheckSkip + st::overviewCheck.size;
-	const auto checkLeft = _width - checkDelta;
-	const auto checkTop = _height - checkDelta;
-	paintCheckbox(p, { checkLeft, checkTop }, selected, context);
+	paintBottomRightCheckbox(p, selected, context);
 }
 
 bool Video::elementsAnimating() const {
@@ -1092,7 +1105,11 @@ void Voice::initDimensions() {
 	_minh = _st.songPadding.top() + _st.songThumbSize + _st.songPadding.bottom() + st::lineWidth;
 }
 
-void Voice::paint(Painter &p, const QRect &clip, TextSelection selection, const PaintContext *context) {
+void Voice::paint(
+		QPainter &p,
+		const QRect &clip,
+		TextSelection selection,
+		const PaintContext *context) {
 	ensureDataMediaCreated();
 	bool selected = (selection == FullSelection);
 	bool loaded = dataLoaded(), displayLoading = _data->displayLoading();
@@ -1144,7 +1161,7 @@ void Voice::paint(Painter &p, const QRect &clip, TextSelection selection, const 
 				{ .options = options });
 			p.drawPixmap(inner.topLeft(), thumb);
 		} else if (_data->hasThumbnail()) {
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.setBrush(st::imageBg);
 			p.drawEllipse(inner);
 		}
@@ -1163,7 +1180,7 @@ void Voice::paint(Painter &p, const QRect &clip, TextSelection selection, const 
 			p.setBrush(anim::brush(st::msgFileInBg, st::msgFileInBgOver, _a_iconOver.value(over ? 1. : 0.)));
 		}
 		{
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.drawEllipse(inner);
 		}
 
@@ -1201,26 +1218,43 @@ void Voice::paint(Painter &p, const QRect &clip, TextSelection selection, const 
 			Ui::Text::PaintContext{
 				.position = nameRect.topLeft(),
 				.availableWidth = namewidth,
-				.palette = &p.textPalette(),
-				.paused = p.inactive()
-					|| (context && context->paused),
+				.paused = context && context->paused,
 				.pausedEmoji = On(PowerSaving::kEmojiChat),
 				.elisionLines = 1,
 			});
 	}
 
-	if (clip.intersects(style::rtlrect(nameleft, statustop, namewidth, st::normalFont->height, _width))) {
+	const auto statusRect = style::rtlrect(
+		nameleft,
+		statustop,
+		namewidth,
+		st::normalFont->height,
+		_width);
+	if (clip.intersects(statusRect)) {
 		p.setFont(st::normalFont);
 		p.setPen(selected ? st::mediaInFgSelected : st::mediaInFg);
 		int32 unreadx = nameleft;
 		if (_status.size() == Ui::FileStatusSizeLoaded || _status.size() == Ui::FileStatusSizeReady) {
-			p.setTextPalette(selected ? st::mediaInPaletteSelected : st::mediaInPalette);
-			_details.drawLeftElided(p, nameleft, statustop, namewidth, _width);
-			p.restoreTextPalette();
+			_details.draw(
+				p,
+				{
+					.position = statusRect.topLeft(),
+					.availableWidth = namewidth,
+					.palette = selected
+						? &st::mediaInPaletteSelected
+						: &st::mediaInPalette,
+					.elisionLines = 1,
+				});
 			unreadx += _details.maxWidth();
 		} else {
 			int32 statusw = st::normalFont->width(_status.text());
-			p.drawTextLeft(nameleft, statustop, _width, _status.text(), statusw);
+			Ui::DrawTextLeft(
+				p,
+				nameleft,
+				statustop,
+				_width,
+				_status.text(),
+				statusw);
 			unreadx += statusw;
 		}
 		auto captionLeft = unreadx + st::mediaUnreadSkip;
@@ -1229,7 +1263,7 @@ void Voice::paint(Painter &p, const QRect &clip, TextSelection selection, const 
 			p.setBrush(selected ? st::msgFileInBgSelected : st::msgFileInBg);
 
 			{
-				PainterHighQualityEnabler hq(p);
+				auto hq = PainterHighQualityEnabler(p);
 				p.drawEllipse(style::rtlrect(unreadx + st::mediaUnreadSkip, statustop + st::mediaUnreadTop, st::mediaUnreadSize, st::mediaUnreadSize, _width));
 			}
 			captionLeft += st::mediaUnreadSkip + st::mediaUnreadSize;
@@ -1470,17 +1504,11 @@ Document::Document(
 		0);
 
 	if (withThumb()) {
-		if (_data->hasThumbnail()) {
-			_data->loadThumbnail(parent->fullId());
-			auto tw = style::ConvertScale(
-				_data->thumbnailLocation().width());
-			auto th = style::ConvertScale(
-				_data->thumbnailLocation().height());
-			if (tw > th) {
-				_thumbw = (tw * _st.fileThumbSize) / th;
-			} else {
-				_thumbw = _st.fileThumbSize;
-			}
+		_data->loadThumbnail(parent->fullId());
+		auto tw = style::ConvertScale(_data->thumbnailLocation().width());
+		auto th = style::ConvertScale(_data->thumbnailLocation().height());
+		if (tw > th) {
+			_thumbw = (tw * _st.fileThumbSize) / th;
 		} else {
 			_thumbw = _st.fileThumbSize;
 		}
@@ -1511,7 +1539,11 @@ void Document::initDimensions() {
 	}
 }
 
-void Document::paint(Painter &p, const QRect &clip, TextSelection selection, const PaintContext *context) {
+void Document::paint(
+		QPainter &p,
+		const QRect &clip,
+		TextSelection selection,
+		const PaintContext *context) {
 	ensureDataMediaCreated();
 
 	const auto selected = (selection == FullSelection);
@@ -1555,7 +1587,9 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 					st::songCoverOverlayFg,
 					_dataMedia,
 					inner,
-					selected);
+					selected
+						? &st::defaultTextPalette.selectOverlay
+						: nullptr);
 			if (!coverDrawn) {
 				if (selected) {
 					p.setBrush(st::msgFileInBgSelected);
@@ -1570,7 +1604,7 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 						_st.songOverBg,
 						_a_iconOver.value(over ? 1. : 0.)));
 				}
-				PainterHighQualityEnabler hq(p);
+				auto hq = PainterHighQualityEnabler(p);
 				p.drawEllipse(inner);
 			}
 
@@ -1656,7 +1690,7 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 					p.setOpacity(radialOpacity * p.opacity());
 
 					{
-						PainterHighQualityEnabler hq(p);
+						auto hq = PainterHighQualityEnabler(p);
 						p.drawEllipse(inner);
 					}
 
@@ -1689,14 +1723,14 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 	if (clip.intersects(style::rtlrect(nameleft, statustop, availwidth, st::normalFont->height, _width))) {
 		p.setFont(st::normalFont);
 		p.setPen((isSong && selected) ? st::mediaInFgSelected : st::mediaInFg);
-		p.drawTextLeft(nameleft, statustop, _width, _status.text());
+		Ui::DrawTextLeft(p, nameleft, statustop, _width, _status.text());
 	}
 	if (datetop >= 0 && clip.intersects(style::rtlrect(nameleft, datetop, _datew, st::normalFont->height, _width))) {
 		p.setFont((_msgl && ClickHandler::showAsActive(_msgl))
 			? st::normalFont->underline()
 			: st::normalFont);
 		p.setPen(st::mediaInFg);
-		p.drawTextLeft(nameleft, datetop, _width, _date, _datew);
+		Ui::DrawTextLeft(p, nameleft, datetop, _width, _date, _datew);
 	}
 
 	const auto checkDelta = (isSong ? _st.songThumbSize : _st.fileThumbSize)
@@ -1721,18 +1755,13 @@ bool Document::elementsAnimating() const {
 }
 
 void Document::paintThumbnail(
-		Painter &p,
+		QPainter &p,
 		QRect rthumb,
 		bool wthumb,
 		bool withExt) {
 	if (wthumb) {
 		ensureDataMediaCreated();
-		const auto good = _data->isSvgImage()
-			? _dataMedia->goodThumbnail()
-			: nullptr;
-		const auto thumbnail = good
-			? good
-			: _dataMedia->thumbnail();
+		const auto thumbnail = _dataMedia->thumbnail();
 		const auto blurred = _dataMedia->thumbnailInline();
 		if (thumbnail || blurred) {
 			if (_thumb.isNull() || (thumbnail && !_thumbLoaded)) {
@@ -1789,7 +1818,7 @@ QImage Document::dragPreviewImage() {
 	result.setDevicePixelRatio(ratio);
 	result.fill(Qt::transparent);
 
-	auto p = Painter(&result);
+	auto p = QPainter(&result);
 	auto hq = PainterHighQualityEnabler(p);
 	paintThumbnail(
 		p,
@@ -1819,7 +1848,7 @@ void Document::drawCornerDownload(QPainter &p, bool selected, const PaintContext
 		p.setBrush(_st.songIconBg);
 	}
 	{
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		p.drawEllipse(inner);
 	}
 	const auto icon = [&] {
@@ -1990,10 +2019,6 @@ void Document::ensureDataMediaCreated() const {
 	}
 	_dataMedia = _data->createMediaView();
 	_dataMedia->thumbnailWanted(parent()->fullId());
-	if (_data->isSvgImage()) {
-		_dataMedia->goodThumbnailWanted();
-		Data::DocumentMedia::CheckGoodThumbnail(_data);
-	}
 	delegate()->registerHeavyItem(this);
 }
 
@@ -2042,8 +2067,7 @@ bool Document::iconAnimated() const {
 }
 
 bool Document::withThumb() const {
-	return !songLayout()
-		&& (_data->hasThumbnail() || _data->isSvgImage());
+	return !songLayout() && _data->hasThumbnail();
 }
 
 bool Document::updateStatusText() {
@@ -2396,7 +2420,11 @@ int32 Link::resizeGetHeight(int32 width) {
 	return _height;
 }
 
-void Link::paint(Painter &p, const QRect &clip, TextSelection selection, const PaintContext *context) {
+void Link::paint(
+		QPainter &p,
+		const QRect &clip,
+		TextSelection selection,
+		const PaintContext *context) {
 	auto selected = (selection == FullSelection);
 
 	const auto pixLeft = 0;
@@ -2426,7 +2454,12 @@ void Link::paint(Painter &p, const QRect &clip, TextSelection selection, const P
 				std::min(w, _titlew),
 				st::semiboldFont->height,
 				_width))) {
-			p.drawTextLeft(left, top, _width, (w < _titlew) ? st::semiboldFont->elided(_title, w) : _title);
+			Ui::DrawTextLeft(
+				p,
+				left,
+				top,
+				_width,
+				(w < _titlew) ? st::semiboldFont->elided(_title, w) : _title);
 		}
 		top += st::semiboldFont->height;
 	}
@@ -2530,7 +2563,7 @@ void Link::validateThumbnail() {
 		const auto size = QSize(st::linksPhotoSize, st::linksPhotoSize);
 		_thumbnail = QPixmap(size * style::DevicePixelRatio());
 		_thumbnail.fill(Qt::transparent);
-		auto p = Painter(&_thumbnail);
+		auto p = QPainter(&_thumbnail);
 		const auto index = _letter.isEmpty()
 			? 0
 			: (_letter[0].unicode() % 4);
@@ -2820,7 +2853,7 @@ void Gif::prepareThumbnail(QSize size, QSize frame) {
 }
 
 void Gif::paint(
-		Painter &p,
+		QPainter &p,
 		const QRect &clip,
 		TextSelection selection,
 		const PaintContext *context) {

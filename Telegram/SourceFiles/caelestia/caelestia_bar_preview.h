@@ -84,7 +84,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		auto hq = PainterHighQualityEnabler(p);
 
 		const auto &theme = Caelestia::ThemeManager::Instance();
@@ -942,7 +942,7 @@ private:
 	}
 
 	void paintItem(
-			Painter &p,
+			QPainter &p,
 			int idx,
 			const BarLayout &bar,
 			float64 introT,

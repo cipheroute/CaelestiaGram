@@ -96,13 +96,16 @@ MessagePreview::MessagePreview(
 	if (Caelestia::Bool(u"auto_reveal_spoilers"_q) && _text.hasSpoilers()) {
 		_text.setSpoilerRevealed(true, anim::type::instant);
 	}
-	if (item->media()
-		&& item->media()->hasSpoiler()
+	const auto media = item->computeUnavailableReason().isEmpty()
+		? item->media()
+		: nullptr;
+	if (media
+		&& media->hasSpoiler()
 		&& !Caelestia::Bool(u"auto_reveal_spoilers"_q)) {
 		_spoiler = std::make_unique<Ui::SpoilerAnimation>([=] { update(); });
 	}
 	if (_preview.isNull()) {
-		if (const auto media = item->media()) {
+		if (media) {
 			if (const auto photo = media->photo()) {
 				_photoMedia = photo->createMediaView();
 				_photoMedia->wanted(Data::PhotoSize::Large, item->fullId());

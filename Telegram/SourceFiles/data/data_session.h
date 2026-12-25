@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 class Image;
 class HistoryItem;
+class QMimeData;
 struct WebPageCollage;
 struct WebPageStickerSet;
 struct WebPageAuction;
@@ -114,6 +115,7 @@ struct GiftUpdate {
 	QString slug;
 	Action action = {};
 	bool listingChanged = false;
+	bool offSale = false;
 };
 struct GiftsUpdate {
 	not_null<PeerData*> peer;
@@ -414,6 +416,7 @@ public:
 	void requestViewRepaint(not_null<const ViewElement*> view, QRect r = QRect());
 	[[nodiscard]] rpl::producer<RequestViewRepaint> viewRepaintRequest() const;
 	void requestItemResize(not_null<const HistoryItem*> item);
+	void requestVoiceMessagesResize();
 	[[nodiscard]] rpl::producer<not_null<const HistoryItem*>> itemResizeRequest() const;
 	void requestViewResize(not_null<ViewElement*> view);
 	[[nodiscard]] rpl::producer<not_null<ViewElement*>> viewResizeRequest() const;
@@ -512,9 +515,10 @@ public:
 	void unloadHeavyViewParts(
 		not_null<HistoryView::ElementDelegate*> delegate);
 	void unloadHeavyViewParts(
-		not_null<HistoryView::ElementDelegate*> delegate,
-		int from,
-		int till);
+		HistoryView::ElementDelegate *delegate,
+		HistoryView::ElementDelegate *textLayoutsDelegate,
+		int visibleTop,
+		int visibleBottom);
 
 	void registerShownSpoiler(not_null<ViewElement*> view);
 	void hideShownSpoilers();
@@ -987,8 +991,10 @@ public:
 		const MTPMessageMedia &media = MTP_messageMediaEmpty(),
 		bool invertMedia = false);
 
-	void setMimeForwardIds(MessageIdsList &&list);
-	MessageIdsList takeMimeForwardIds();
+	void setMimeForwardIds(not_null<QMimeData*> data, MessageIdsList &&list);
+	[[nodiscard]] gsl::span<const FullMsgId> mimeForwardIds(
+		not_null<const QMimeData*> data) const;
+	MessageIdsList takeMimeForwardIds(not_null<const QMimeData*> data);
 
 	bool updateWallpapers(const MTPaccount_WallPapers &data);
 	void removeWallpaper(const WallPaper &paper);
@@ -1170,7 +1176,8 @@ private:
 		const QString &author,
 		bool hasLargeMedia,
 		bool photoIsVideoCover,
-		TimeId pendingTill);
+		TimeId pendingTill,
+		bool allowPhotoResize = false);
 
 	void gameApplyFields(
 		not_null<GameData*> game,
@@ -1423,6 +1430,7 @@ private:
 	// This one from `channel`, not `channelFull`.
 	base::flat_map<not_null<const ChannelData*>, int> _commonStarsPerMessage;
 
+	QByteArray _mimeForwardToken;
 	MessageIdsList _mimeForwardIds;
 
 	std::weak_ptr<CreditsSubsRebuilder> _creditsSubsRebuilder;

@@ -16,7 +16,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_text_helper.h"
 #include "history/history.h"
 #include "history/history_item.h"
-#include "lang/lang_keys.h"
 #include "ui/chat/chat_style.h"
 #include "ui/effects/animation_value.h"
 #include "ui/effects/premium_stars_colored.h"
@@ -184,10 +183,10 @@ QSize ServiceBox::countCurrentSize(int newWidth) {
 	return _size;
 }
 
-void ServiceBox::draw(Painter &p, const PaintContext &context) const {
+void ServiceBox::draw(QPainter &p, const PaintContext &context) const {
 	p.translate(0, st::msgServiceGiftBoxTopSkip);
 
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(context.st->msgServiceBg());
 
@@ -269,7 +268,7 @@ void ServiceBox::draw(Painter &p, const PaintContext &context) const {
 
 			top += height + st::msgServiceGiftBoxTitlePadding.bottom();
 		}
-		_parent->prepareCustomEmojiPaint(p, context, _subtitle);
+		_parent->prepareCustomEmojiPaint(_subtitle);
 		_subtitle.draw(p, {
 			.position = QPoint(st::msgPadding.left(), top),
 			.availableWidth = _maxWidth,
@@ -307,10 +306,15 @@ void ServiceBox::draw(Painter &p, const PaintContext &context) const {
 		}
 		_button.text.draw(
 			p,
-			0,
-			(_button.size.height() - _button.text.minHeight()) / 2,
-			_button.size.width(),
-			style::al_top);
+			{
+				.position = QPoint(
+					0,
+					(_button.size.height() - _button.text.minHeight()) / 2),
+				.availableWidth = _button.size.width(),
+				.align = style::al_top,
+				.palette = context.textPalette,
+				.paused = context.paused,
+			});
 
 		p.translate(-position);
 	}

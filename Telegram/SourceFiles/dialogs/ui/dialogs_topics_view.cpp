@@ -19,13 +19,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/effects/ripple_animation.h"
+#include "ui/painter.h"
 #include "ui/text/text_options.h"
 #include "ui/text/text_utilities.h"
-#include "ui/painter.h"
 #include "ui/power_saving.h"
 
 #include "styles/style_dialogs.h"
 
+#include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 
 namespace Dialogs::Ui {
@@ -194,7 +195,7 @@ int TopicsView::jumpToTopicWidth() const {
 }
 
 void TopicsView::paint(
-		Painter &p,
+		QPainter &p,
 		const QRect &geometry,
 		const PaintContext &context) const {
 	p.setFont(st::dialogsTextFont);

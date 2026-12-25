@@ -476,7 +476,7 @@ void DetailedSettingsButton::onStateChanged(
 }
 
 void DetailedSettingsButton::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto disabled = isDisabled();
 	const auto down = isDown() && !disabled;
 	const auto over = (isOver() || isDown()) && !disabled;

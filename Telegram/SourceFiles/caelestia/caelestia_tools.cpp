@@ -1690,7 +1690,7 @@ void RunLocalWhisperTranscribe(
 namespace {
 
 constexpr auto kReleaseApiUrl = "https://api.github.com/repos/cipheroute/CaelestiaGram/releases/latest";
-constexpr auto kCaelestiaPatchRevision = 4;
+constexpr auto kCaelestiaPatchRevision = 0;
 
 [[nodiscard]] QString ParseExpectedSha256(
 		const QString &sumsText,

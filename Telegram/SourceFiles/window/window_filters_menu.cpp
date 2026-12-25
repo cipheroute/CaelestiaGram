@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_unread_value.h"
 #include "data/data_user.h"
+#include "dialogs/dialogs_loading_skeleton.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "mainwindow.h"
@@ -382,6 +383,11 @@ FiltersMenu::FiltersMenu(
 		}
 	});
 	setup();
+	Dialogs::SetupFiltersLoadingSkeleton(
+		&_outer,
+		&_session->session(),
+		buttonStyle(),
+		_scroll.geometryValue());
 }
 
 FiltersMenu::~FiltersMenu() = default;
@@ -430,7 +436,7 @@ void FiltersMenu::setup() {
 	_outer.setAttribute(
 		Qt::WA_OpaquePaintEvent,
 		!Caelestia::ThemeManager::Instance().floatingPanels());
-	_outer.show();
+	_outer.showOn(_session->mainWidgetShownValue());
 	Caelestia::AttachCardOverlay(&_outer, 28, QMargins(8, 12, 4, 12));
 
 	const auto clearRailHover = [=] {
@@ -671,10 +677,18 @@ void FiltersMenu::setup() {
 			_activeFilterId = id;
 			return;
 		}
+		const auto activeRemoved = _reordering
+			&& !ranges::contains(
+				filters->list(),
+				_activeFilterId,
+				&Data::ChatFilter::id);
 		const auto i = _filters.find(_activeFilterId);
 		const auto oldButton = (i != end(_filters)) ? i->second.get() : nullptr;
 		if (oldButton) {
 			oldButton->setActive(false);
+			if (activeRemoved) {
+				oldButton->clearState();
+			}
 		}
 		_activeFilterId = id;
 		const auto j = _filters.find(_activeFilterId);
@@ -682,6 +696,9 @@ void FiltersMenu::setup() {
 		if (newButton) {
 			newButton->setActive(true);
 			scrollToButton(newButton);
+		}
+		if (activeRemoved) {
+			_reorder->cancel();
 		}
 		_reorder->finishReordering();
 		SyncRailPill(
@@ -1091,10 +1108,14 @@ void FiltersMenu::refresh() {
 	}
 	const auto oldTop = _scroll.scrollTop();
 	const auto reorderAll = premium();
+	if (!reorderAll) {
+		filters->moveAllToFront();
+	}
 	if (!_list) {
 		setupList();
 	}
 	_reorder->cancel();
+	_reorder->finishReordering();
 
 	_reorder->clearPinnedIntervals();
 	const auto hideAll = Caelestia::Bool(u"hide_all_chats"_q)
@@ -1206,6 +1227,10 @@ void FiltersMenu::refresh() {
 			visibleIndex - lockedRunStart);
 	}
 	_filters = std::move(now);
+	const auto active = _filters.find(_session->activeChatsFilterCurrent());
+	if (active != end(_filters)) {
+		active->second->setActive(true);
+	}
 	// Re-establish the list's Tab-stop on the folder that was focused (if it
 	// survived the rebuild), else on the active one, so a refresh - rename,
 	// deletion, Premium-state change - never leaves the list without a Tab-stop.
@@ -1213,7 +1238,7 @@ void FiltersMenu::refresh() {
 	if (Ui::ScreenReaderModeActive()) {
 		auto i = focusedId ? _filters.find(*focusedId) : end(_filters);
 		if (i == end(_filters)) {
-			i = _filters.find(_activeFilterId);
+			i = active;
 		}
 		if (i != end(_filters)) {
 			setListTabStop(i->second.get());
@@ -1568,7 +1593,6 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 			return base::EventFilterResult::Cancel;
 		});
 	}
-	raw->setActive(_session->activeChatsFilterCurrent() == id);
 	raw->setClickedCallback([=] {
 		if (_reordering) {
 			return;
@@ -1714,11 +1738,6 @@ void FiltersMenu::applyReorder(
 
 	const auto filters = &_session->session().data().chatsFilters();
 	const auto &list = filters->list();
-	if (!premium() && !list.empty()) {
-		if (list[0].id() != FilterId()) {
-			filters->moveAllToFront();
-		}
-	}
 	auto visibleIds = std::vector<FilterId>();
 	visibleIds.reserve(_filters.size());
 	for (const auto &filter : list) {

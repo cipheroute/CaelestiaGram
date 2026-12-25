@@ -165,7 +165,9 @@ QImage PreviewImage::image(int size) {
 					|| key == u"auto_reveal_spoilers"_q;
 			}) | rpl::to_empty
 		) | rpl::map([=]() -> rpl::producer<Ui::MessageBarContent> {
-			const auto media = item->media();
+			const auto media = item->computeUnavailableReason().isEmpty()
+				? item->media()
+				: nullptr;
 			if (Caelestia::Streamer::DemoMode()
 				|| Caelestia::Streamer::HideTextOf(item->history()->peer)
 				|| !media
@@ -199,6 +201,9 @@ QImage PreviewImage::image(int size) {
 			}) | rpl::then(
 				rpl::single(kFullLoaded)
 			) | rpl::take_while(owned) | rpl::map([=] {
+				if (!item->computeUnavailableReason().isEmpty()) {
+					return ContentWithoutPreview(item, repaint);
+				}
 				const auto current = item->media();
 				return ContentWithPreview(
 					item,

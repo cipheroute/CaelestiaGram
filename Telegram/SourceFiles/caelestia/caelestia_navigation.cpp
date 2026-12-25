@@ -502,7 +502,7 @@ Fn<void()> AttachCleanReorder(
 			state->lineInitialized = false;
 			return;
 		}
-		auto p = Painter(state->overlay);
+		auto p = QPainter(state->overlay);
 		PainterHighQualityEnabler hq(p);
 		auto primary = Caelestia::ThemeManager::Instance().primaryColor();
 		if (!primary.isValid()) {
@@ -863,7 +863,7 @@ void ApplyMenuLayout(
 				return;
 			}
 			const auto scale = 0.94 + 0.06 * t;
-			auto p = Painter(weakGhost);
+			auto p = QPainter(weakGhost);
 			PainterHighQualityEnabler hq(p);
 			p.setClipRect(weakGhost->rect());
 			p.setOpacity(opacity);

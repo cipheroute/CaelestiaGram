@@ -13,7 +13,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "data/data_changes.h"
 #include "data/data_session.h"
-#include "data/data_user.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -26,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/serialize_peer.h"
 #include "storage/storage_account.h"
 #include "storage/storage_domain.h" // Storage::StartResult.
+#include "test/test_session_end.h"
 #include "tgw/tgw_storage.h"
 #include "ui/ui_utility.h"
 #include "window/window_controller.h"
@@ -55,10 +55,6 @@ Account::Account(not_null<Domain*> domain, const QString &dataName, int index)
 }
 
 Account::~Account() {
-	if (const auto session = maybeSession()) {
-		session->saveSettingsNowIfNeeded();
-		_local->writeSearchSuggestionsIfNeeded();
-	}
 	destroySession(DestroyReason::Quitting);
 }
 
@@ -99,6 +95,9 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 	_appConfig->start();
 	watchProxyChanges();
 	watchSessionChanges();
+	Test::PublishSessionEnder([](Account &account) {
+		account.destroySession(DestroyReason::Quitting);
+	});
 }
 
 void Account::prepareToStartAdded(
@@ -289,6 +288,12 @@ void Account::createSession(
 }
 
 void Account::destroySession(DestroyReason reason) {
+	if (reason == DestroyReason::Quitting) {
+		if (const auto session = maybeSession()) {
+			session->saveSettingsNowIfNeeded();
+			_local->writeSearchSuggestionsIfNeeded();
+		}
+	}
 	_storedSessionSettings.reset();
 	_sessionUserId = 0;
 	_sessionUserSerialized = {};
@@ -695,8 +700,11 @@ void Account::destroyMtpKeys(MTP::AuthKeysList &&keys) {
 	) | rpl::on_next([=] {
 		LOG(("MTP Info: all keys scheduled for destroy are destroyed."));
 		crl::on_main(this, [=] {
-			_mtpForKeysDestroy = nullptr;
-			local().writeMtpData();
+			if (_mtpForKeysDestroy
+				&& _mtpForKeysDestroy->getKeysForWrite().empty()) {
+				_mtpForKeysDestroy = nullptr;
+				local().writeMtpData();
+			}
 		});
 	}, _mtpForKeysDestroy->lifetime());
 }

@@ -62,7 +62,10 @@ public:
 		Intro::EnterPoint point,
 		Main::Account *accountBeforeIntro,
 		QPixmap oldContentCache);
-	void setupMain(MsgId singlePeerShowAtMsgId, QPixmap oldContentCache);
+	void setupMain(
+		MsgId singlePeerShowAtMsgId,
+		const MessageHighlightId &highlight,
+		QPixmap oldContentCache);
 
 	void showSettings();
 
@@ -72,6 +75,7 @@ public:
 
 	void checkActivation() override;
 	[[nodiscard]] bool markingAsRead() const;
+	[[nodiscard]] bool countingReads() const;
 
 	bool takeThirdSectionFromLayer();
 
@@ -130,6 +134,8 @@ protected:
 	void clearWidgetsHook() override;
 
 private:
+	[[nodiscard]] bool contentShown() const;
+
 	void applyInitialWorkMode();
 	void ensureLayerCreated();
 	void destroyLayer();

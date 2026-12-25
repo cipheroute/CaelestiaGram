@@ -762,7 +762,7 @@ public:
 	PreviewCanvas(
 		QWidget *parent,
 		int height,
-		Fn<void(Painter &p, QRect rect)> paint)
+		Fn<void(QPainter &p, QRect rect)> paint)
 	: Ui::RpWidget(parent)
 	, _paint(std::move(paint)) {
 		resize(width(), height);
@@ -770,7 +770,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 		if (_paint) {
 			_paint(p, rect());
@@ -778,7 +778,7 @@ protected:
 	}
 
 private:
-	Fn<void(Painter &p, QRect rect)> _paint;
+	Fn<void(QPainter &p, QRect rect)> _paint;
 
 };
 
@@ -791,7 +791,7 @@ void AddConfigPreviewSelector(
 		const QStringList &keywords,
 		int fallback,
 		int previewHeight,
-		Fn<void(Painter &p, QRect rect, int selectedValue)> paintPreview,
+		Fn<void(QPainter &p, QRect rect, int selectedValue)> paintPreview,
 		rpl::producer<bool> shown = nullptr) {
 	const auto controller = builder.controller();
 	const auto labelFor = [options](int value) {
@@ -827,7 +827,7 @@ void AddConfigPreviewSelector(
 					object_ptr<PreviewCanvas>(
 						box,
 						previewHeight,
-						[=](Painter &p, QRect rect) {
+						[=](QPainter &p, QRect rect) {
 							if (paintPreview) {
 								paintPreview(p, rect, *current);
 							}
@@ -877,7 +877,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 
 		const auto boxRect = rect().marginsRemoved(
@@ -1031,7 +1031,7 @@ protected:
 		if (t <= 0.01) {
 			return;
 		}
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 		const auto &theme = Caelestia::ThemeManager::Instance();
 		const auto hoverT = std::clamp(_hoverAnim.value(_hover ? 1.0 : 0.0), 0.0, 1.0);
@@ -1144,7 +1144,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 		const auto &theme = Caelestia::ThemeManager::Instance();
 		const auto focusT = std::clamp(_focusAnim.value(_focused ? 1.0 : 0.0), 0.0, 1.0);
@@ -1248,7 +1248,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 
 		const auto revealT = _revealProgress
@@ -1418,7 +1418,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 		const auto &theme = Caelestia::ThemeManager::Instance();
 		const auto cardBg = theme.surfaceContainerColor().isValid()
@@ -1479,7 +1479,7 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 			object_ptr<PreviewCanvas>(
 				box,
 				style::ConvertScale(82),
-				[=](Painter &p, QRect rect) {
+				[=](QPainter &p, QRect rect) {
 					const auto &theme = Caelestia::ThemeManager::Instance();
 					const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 6));
 					const auto cardBg = theme.surfaceContainerHighColor().isValid()
@@ -1533,7 +1533,7 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 		countBadge->resize(style::ConvertScale(78), style::ConvertScale(24));
 		countBadge->paintRequest(
 		) | rpl::on_next([=] {
-			Painter p(countBadge);
+			QPainter p(countBadge);
 			auto hq = PainterHighQualityEnabler(p);
 			const auto &theme = Caelestia::ThemeManager::Instance();
 			const auto primary = theme.primaryColor().isValid()
@@ -2263,7 +2263,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		{ u"avatar"_q, u"corners"_q, u"аватарки"_q },
 		28,
 		88,
-		[](Painter &p, QRect rect, int value) {
+		[](QPainter &p, QRect rect, int value) {
 			const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 2));
 			p.setPen(QPen(st::windowBgRipple->c, 1));
 			p.setBrush(st::windowBgOver);
@@ -2392,7 +2392,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		{ u"opacity"_q, u"прозрачность"_q, u"blur"_q },
 		100,
 		96,
-		[](Painter &p, QRect rect, int value) {
+		[](QPainter &p, QRect rect, int value) {
 			const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 2));
 			p.save();
 			QPainterPath clip;
@@ -3206,7 +3206,7 @@ void BuildDeletedContent(SectionBuilder &builder) {
 			{ u"deleted"_q, u"mark"_q, u"пометка"_q },
 			1,
 			92,
-			[](Painter &p, QRect rect, int value) {
+			[](QPainter &p, QRect rect, int value) {
 				const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 2));
 				p.setPen(QPen(st::windowBgRipple->c, 1));
 				p.setBrush(st::windowBgOver);
@@ -3327,7 +3327,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *) override {
-		Painter p(this);
+		QPainter p(this);
 		auto hq = PainterHighQualityEnabler(p);
 
 		const auto &theme = Caelestia::ThemeManager::Instance();
@@ -3855,7 +3855,7 @@ void BuildMediaContent(SectionBuilder &builder) {
 		{ u"sticker"_q, u"size"_q, u"стикеры"_q },
 		14,
 		152,
-		[](Painter &p, QRect rect, int value) {
+		[](QPainter &p, QRect rect, int value) {
 			const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 2));
 			p.setPen(QPen(st::windowBgRipple->c, 1));
 			p.setBrush(st::windowBgOver);

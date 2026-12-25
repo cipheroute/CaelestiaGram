@@ -204,7 +204,7 @@ void TopPeersStrip::setupHeader() {
 	}, _header.lifetime());
 
 	_header.paintRequest() | rpl::on_next([=](QRect clip) {
-		auto p = Painter(&_header);
+		auto p = QPainter(&_header);
 		p.fillRect(clip, st::dialogsBg);
 		const auto x = st::searchedBarPosition.x();
 		const auto toggle = toggleHolder->current();
@@ -215,7 +215,8 @@ void TopPeersStrip::setupHeader() {
 		const auto y = (_header.height() - st::semiboldFont->height) / 2;
 		p.setFont(st::semiboldFont);
 		p.setPen(Caelestia::ThemeManager::Instance().primaryColor());
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			x,
 			y,
 			_header.width(),
@@ -820,7 +821,7 @@ int TopPeersStrip::scrollLeft() const {
 }
 
 void TopPeersStrip::paintStrip(QRect clip) {
-	auto p = Painter(&_strip);
+	auto p = QPainter(&_strip);
 
 	const auto &st = st::topPeers;
 	const auto scroll = scrollLeft();
@@ -887,7 +888,7 @@ void TopPeersStrip::paintStrip(QRect clip) {
 }
 
 void TopPeersStrip::paintUserpic(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int index,

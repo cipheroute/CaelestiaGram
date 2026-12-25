@@ -247,7 +247,7 @@ void FeedSection::rebuildFeed() {
 
 			card->paintRequest(
 			) | rpl::on_next([=](QRect) {
-				Painter p(card);
+				QPainter p(card);
 				PainterHighQualityEnabler hq(p);
 				p.setPen(Qt::NoPen);
 				p.setBrush(st::windowBgOver);

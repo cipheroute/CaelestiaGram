@@ -218,7 +218,7 @@ void PlayButtonLayout::paint(QPainter &p, const QBrush &brush) {
 			shape(_state),
 			_transformBackward ? (1. - progress) : progress);
 
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	PaintShape(p, current, brush);
 }
 

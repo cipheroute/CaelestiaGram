@@ -434,7 +434,7 @@ int ChatTabBar::hitTestClose(int tabIndex, const QPoint &pos) const {
 }
 
 void ChatTabBar::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	QPainter p(this);
 	const auto floating = IsFloatingCard(this);
 	const auto fullH = std::max(1, fullHeight());
 	const auto progress = std::clamp(

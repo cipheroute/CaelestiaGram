@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag/version override (e.g. v7.4.7.3)'
+        description: 'Release tag/version override (e.g. v7.5.4)'
         required: false
         type: string
       publish:
@@ -87,20 +87,13 @@ jobs:
             ccache-linux-${{ hashFiles('Telegram/build/version', 'Telegram/CMakeLists.txt') }}-
             ccache-linux-
 
-      - name: Restore tg_owt (7.4.7)
-        id: tg-owt-restore
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/tg_owt
-          key: tg_owt-centos_env-a9d098a8f126dff818889d56f4241d7d2aaac9c1
-
       - name: Build portable Linux binary in centos_env
         env:
           API_ID: ${{ secrets.TDESKTOP_API_ID }}
           API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
           API_TEST: ${{ steps.meta.outputs.api_test }}
         run: |
-          mkdir -p "${{ runner.temp }}/ccache" "${{ runner.temp }}/cargo" "${{ runner.temp }}/tg_owt"
+          mkdir -p "${{ runner.temp }}/ccache" "${{ runner.temp }}/cargo"
           API_ARGS="-DTDESKTOP_API_TEST=ON"
           if [ "$API_TEST" = "false" ]; then
             API_ARGS="-DTDESKTOP_API_TEST=OFF -DTDESKTOP_API_ID=${API_ID} -DTDESKTOP_API_HASH=${API_HASH}"
@@ -110,12 +103,12 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/usr/src/tdesktop" \
             -v "${{ runner.temp }}/ccache:/tmp/ccache" \
             -v "${{ runner.temp }}/cargo:/tmp/cargo" \
-            -v "${{ runner.temp }}/tg_owt:/tmp/tg_owt" \
             -e HOME=/tmp \
             -e CARGO_HOME=/tmp/cargo \
             -e CCACHE_DIR=/tmp/ccache \
             -e CCACHE_BASEDIR=/usr/src/tdesktop \
             -e CCACHE_MAXSIZE=4G \
+            -e CCACHE_SLOPPINESS=pch_defines,time_macros \
             -e API_ARGS="$API_ARGS" \
             ghcr.io/telegramdesktop/tdesktop/centos_env:latest \
             bash -lc '
@@ -124,49 +117,9 @@ jobs:
               cd /usr/src/tdesktop
               git config --global --add safe.directory /usr/src/tdesktop || true
 
-              TG_OWT_CMAKE="$(find /tmp/tg_owt -name tg_owtConfig.cmake 2>/dev/null | head -n1 || true)"
-              if [ -z "$TG_OWT_CMAKE" ]; then
-                echo "Building pinned tg_owt (a9d098a8f126dff818889d56f4241d7d2aaac9c1)..."
-                rm -rf /tmp/pw-src /tmp/pw /tmp/tg_owt-src
-                git clone -b 0.3.62 --depth=1 https://github.com/PipeWire/pipewire.git /tmp/pw-src
-                meson setup /tmp/pw-src/build /tmp/pw-src \
-                  --prefix=/tmp/pw \
-                  --buildtype=plain \
-                  -Dtests=disabled \
-                  -Dexamples=disabled \
-                  -Dspa-plugins=disabled \
-                  -Dsession-managers= \
-                  -Dsystemd=disabled
-                meson compile -C /tmp/pw-src/build -j"$(nproc)"
-                meson install -C /tmp/pw-src/build
-                export PKG_CONFIG_PATH="/tmp/pw/lib64/pkgconfig:/tmp/pw/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-
-                git init /tmp/tg_owt-src
-                git -C /tmp/tg_owt-src remote add origin https://github.com/desktop-app/tg_owt.git
-                git -C /tmp/tg_owt-src fetch --depth=1 origin a9d098a8f126dff818889d56f4241d7d2aaac9c1
-                git -C /tmp/tg_owt-src reset --hard FETCH_HEAD
-                git -C /tmp/tg_owt-src submodule update --init --recursive --depth=1
-                cmake -B /tmp/tg_owt-src/build -S /tmp/tg_owt-src -G Ninja \
-                  -DCMAKE_BUILD_TYPE=Release \
-                  -DCMAKE_INSTALL_PREFIX=/tmp/tg_owt \
-                  -DTG_OWT_DLOPEN_PIPEWIRE=ON
-                cmake --build /tmp/tg_owt-src/build -j"$(nproc)"
-                cmake --install /tmp/tg_owt-src/build
-                rm -rf /tmp/pw-src /tmp/pw /tmp/tg_owt-src
-                TG_OWT_CMAKE="$(find /tmp/tg_owt -name tg_owtConfig.cmake | head -n1)"
-              fi
-              TG_OWT_DIR="$(dirname "$TG_OWT_CMAKE")"
-
-              ./Telegram/configure.sh -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_ENABLE_LTO=OFF -Dtg_owt_DIR="$TG_OWT_DIR" $API_ARGS
+              ./Telegram/configure.sh -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_ENABLE_LTO=OFF $API_ARGS
               cmake --build out --config Release --target Telegram -j"$(nproc)"
             '
-
-      - name: Save tg_owt (7.4.7)
-        if: always() && steps.tg-owt-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/tg_owt
-          key: tg_owt-centos_env-a9d098a8f126dff818889d56f4241d7d2aaac9c1
 
       - name: Save ccache
         if: always() && steps.ccache-restore.outputs.cache-hit != 'true'

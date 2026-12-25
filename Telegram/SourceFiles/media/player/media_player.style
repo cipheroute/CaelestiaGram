@@ -225,8 +225,8 @@ mediaPlayerSpeedMenu: MediaSpeedMenu {
 }
 
 mediaPlayerSpeedButton: MediaSpeedButton {
-	size: size(30px, 30px);
-	padding: margins(0px, 6px, 0px, 0px);
+	size: size(40px, 30px);
+	padding: margins(2px, 7px, 2px, 1px);
 	font: font(11px bold);
 	fg: menuIconFg;
 	overFg: menuIconFgOver;
@@ -236,7 +236,7 @@ mediaPlayerSpeedButton: MediaSpeedButton {
 		color: windowBgOver;
 	}
 	rippleActiveColor: lightButtonBgOver;
-	rippleRadius: 4px;
+	rippleRadius: 11px;
 	menu: mediaPlayerSpeedMenu;
 	menuAlign: align(topright);
 	menuPosition: point(-2px, -1px);

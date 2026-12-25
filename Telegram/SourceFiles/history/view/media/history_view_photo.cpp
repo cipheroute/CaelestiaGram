@@ -384,12 +384,8 @@ QSize Photo::countCurrentSize(int newWidth) {
 		return forced;
 	}
 	const auto hostedInstantView = IsHostedInstantViewMedia(_parent);
-	const auto item = _parent->data();
-	const auto widePost = Caelestia::Bool(u"wide_posts"_q)
-		&& item->isPost()
-		&& item->history()->peer->isBroadcast()
-		&& !_parent->hasOutLayout();
-	const auto fullWidth = hostedInstantView || widePost;
+	const auto wideMedia = Message::IsCaelestiaWideElement(_parent);
+	const auto fullWidth = hostedInstantView || wideMedia;
 	const auto thumbMaxWidth = fullWidth
 		? std::max(newWidth, 1)
 		: std::min(newWidth, st::maxMediaSize);
@@ -419,7 +415,7 @@ QSize Photo::countCurrentSize(int newWidth) {
 		}
 		if (botTop || !_parent->data()->isFakeAboutView()) {
 			const auto maxWithCaption = std::min(
-				st::msgMaxWidth,
+				fullWidth ? thumbMaxWidth : st::msgMaxWidth,
 				captionMaxWidth);
 			newWidth = std::min(
 				std::max(newWidth, maxWithCaption),
@@ -429,8 +425,14 @@ QSize Photo::countCurrentSize(int newWidth) {
 				{ newWidth, newHeight });
 		}
 	}
-	if (newWidth >= maxWidth()) {
-		newHeight = std::min(newHeight, minHeight());
+	if (hostedInstantView || !wideMedia) {
+		if (newWidth >= maxWidth()) {
+			newHeight = std::min(newHeight, minHeight());
+		}
+	} else {
+		newHeight = std::min(
+			newHeight,
+			std::max(thumbMaxWidth, st::minPhotoSize));
 	}
 	_enlarge = Enlarge::Create(this, newWidth, newHeight);
 	return { newWidth, newHeight };

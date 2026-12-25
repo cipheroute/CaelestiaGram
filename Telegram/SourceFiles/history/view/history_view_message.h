@@ -192,6 +192,9 @@ public:
 		const ClickHandlerPtr &handler,
 		bool pressed) override;
 
+	[[nodiscard]] static bool IsCaelestiaWideElement(
+		not_null<const Element*> view);
+
 	[[nodiscard]] const HistoryMessageEdited *displayedEditBadge() const;
 	[[nodiscard]] HistoryMessageEdited *displayedEditBadge();
 
@@ -472,6 +475,7 @@ private:
 		float64 progress) const;
 	[[nodiscard]] Ui::BubbleRounding countMessageRounding() const;
 	[[nodiscard]] bool isCaelestiaWidePost() const;
+	[[nodiscard]] int caelestiaBubbleWidthLimit() const;
 	[[nodiscard]] Ui::BubbleRounding countBubbleRounding(
 		Ui::BubbleRounding messageRounding) const;
 	[[nodiscard]] Ui::BubbleRounding countBubbleRounding() const;

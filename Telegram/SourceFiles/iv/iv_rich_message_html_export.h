@@ -139,5 +139,9 @@ void AddSaveRichMessageHtmlAction(
 	not_null<Window::SessionController*> controller,
 	const std::vector<not_null<HistoryItem*>> &items,
 	not_null<HistoryInner*> list);
+void AddSaveRichMessageHtmlAction(
+	not_null<Ui::PopupMenu*> menu,
+	not_null<Window::SessionController*> controller,
+	not_null<HistoryItem*> item);
 
 } // namespace Iv

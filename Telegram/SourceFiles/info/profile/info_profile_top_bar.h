@@ -31,6 +31,10 @@ class SavedStarGiftId;
 
 namespace Info::Profile {
 class TopicIconView;
+namespace IosGifts {
+class OrbitSimulation;
+struct OrbitDropSnapshot;
+} // namespace IosGifts
 } // namespace Info::Profile
 
 namespace Lottie {
@@ -89,6 +93,9 @@ struct MenuCallback;
 } //namespace Ui::Menu
 
 namespace Info::Profile {
+namespace IosGifts {
+class CollectibleGiftPill;
+} // namespace IosGifts
 
 class Badge;
 class PillsRow;
@@ -162,6 +169,13 @@ public:
 protected:
 	void resizeEvent(QResizeEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
+	void showEvent(QShowEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
+	void changeEvent(QEvent *e) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void leaveEventHook(QEvent *e) override;
 
 private:
 	[[nodiscard]] bool clipTouchesRoundedCorners(const QRect &clip) const;
@@ -212,7 +226,15 @@ private:
 	void setupSwipeBack(not_null<Window::SessionController*> controller);
 	void setupShowLastSeen(not_null<Window::SessionController*> controller);
 	void setupUniqueBadgeTooltip();
+	void showCollectibleBadgePill(
+		not_null<QWidget*> widget,
+		const std::shared_ptr<Data::EmojiStatusCollectible> &collectible,
+		bool autoHide);
 	void hideBadgeTooltip();
+	void showHoveredGiftPill(int index);
+	void hideHoveredGiftPill(anim::type animated = anim::type::normal);
+	void updateGiftsFloatAnimation();
+	[[nodiscard]] QRect giftsPaintRegion(const QRect &userpicRect) const;
 	void setupAnimatedPattern(const QRect &userpicGeometry = QRect());
 	void paintAnimatedPattern(
 		QPainter &p,
@@ -227,10 +249,26 @@ private:
 		QPainter &p,
 		const QRect &clip,
 		const QRect &userpicGeometry);
+	void paintPinnedToTopGiftsFront(
+		QPainter &p,
+		const QRect &clip,
+		const QRect &userpicGeometry);
+	void paintClassicPinnedToTopGifts(
+		QPainter &p,
+		const QRect &clip,
+		const QRect &userpicRect);
+	[[nodiscard]] QImage giftFrameForEntry(int index);
+	[[nodiscard]] float64 orbitScaleForWidth() const;
+	[[nodiscard]] QPointF calculateClassicGiftPosition(
+		int position,
+		float64 progress,
+		const QRect &userpicRect) const;
 	[[nodiscard]] QPointF calculateGiftPosition(
 		int position,
 		float64 progress,
 		const QRect &userpicRect) const;
+	[[nodiscard]] bool isIosGiftsStyle() const;
+	void applyGiftsStyle(bool ios);
 	void adjustColors(const std::optional<QColor> &edgeColor);
 	void updateCollectibleStatus();
 	void setupStoryOutline(const QRect &geometry = QRect());
@@ -293,9 +331,14 @@ private:
 	std::unique_ptr<PillsRow> _pills;
 	rpl::variable<int> _pillsReserve = 0;
 
-	std::unique_ptr<Ui::GlareTooltip> _badgeTooltip;
-	std::vector<std::unique_ptr<Ui::GlareTooltip>> _badgeOldTooltips;
+	std::unique_ptr<IosGifts::CollectibleGiftPill> _badgeTooltip;
+	std::vector<std::unique_ptr<IosGifts::CollectibleGiftPill>> _badgeOldTooltips;
 	uint64 _badgeCollectibleId = 0;
+	rpl::lifetime _badgeHoverLifetime;
+
+	std::unique_ptr<IosGifts::CollectibleGiftPill> _hoverGiftPill;
+	std::unique_ptr<base::Timer> _hoverGiftPillHide;
+	int _hoveredGiftIndex = -1;
 
 	object_ptr<Ui::MarqueeLabel> _title;
 	std::unique_ptr<Ui::StarsRating> _starsRating;
@@ -392,18 +435,35 @@ private:
 	bool _lottieSingleLoop = false;
 	struct PinnedToTopGiftEntry {
 		Data::SavedStarGiftId manageId;
-		// QString slug;
+		Fn<void()> openCallback;
+		QString title;
+		int number = 0;
+		QColor centerColor;
+		QColor edgeColor;
+		QColor textColor;
 		Lottie::Animation *animation = nullptr;
 		std::shared_ptr<Data::DocumentMedia> media;
 		QImage bg;
 		QImage lastFrame;
+		QImage previewFrame;
+		Ui::Animations::Simple hoverAnimation;
+		bool hovered = false;
+		bool pressed = false;
 		int position = 0;
 		base::unique_qptr<Ui::AbstractButton> button;
 	};
+	bool _iosGiftsStyle = true;
+	bool _orbitPointerDown = false;
+	std::unique_ptr<IosGifts::OrbitSimulation> _orbitSim;
+	std::vector<IosGifts::OrbitDropSnapshot> _lastOrbitDrops;
+	crl::time _giftsLastStepNow = 0;
 	bool _pinnedToTopGiftsFirstTimeShowed = false;
 	std::vector<PinnedToTopGiftEntry> _pinnedToTopGifts;
 	std::unique_ptr<Ui::Animations::Simple> _giftsAppearing;
 	std::unique_ptr<Ui::Animations::Simple> _giftsHiding;
+	Ui::Animations::Basic _giftsFloatAnimation;
+	crl::time _giftsFloatStart = 0;
+	float64 _giftsFloatTime = 0.;
 	rpl::lifetime _giftsLoadingLifetime;
 
 	QBrush _storyOutlineBrush;

@@ -2677,7 +2677,8 @@ bool Widget::handleClipboardKey(QKeyEvent *e) {
 			e->accept();
 			return true;
 		}
-		if (mimeData && mimeData->hasHtml()) {
+		if (mimeData
+			&& (mimeData->hasHtml() || MimeDataLooksLikeExportedHtml(mimeData))) {
 			if (auto imported = importBlocksFromMimeData(
 					not_null<const QMimeData*>(mimeData))) {
 				pasteImportedBlocks(std::move(*imported));
@@ -7545,17 +7546,21 @@ bool Widget::handleIvClipboardMime(
 		return true;
 	}
 	auto blockData = BlockClipboardDataFromFieldTags(data);
-	if (!blockData
-		&& insertContext
+	if (insertContext
 		&& (data->hasHtml() || MimeDataLooksLikeExportedHtml(data))) {
-		if (auto imported = importBlocksFromMimeData(data)) {
+		if (auto imported = importBlocksFromMimeData(data);
+			imported
+				&& (!blockData
+					|| RichBlocksCarryStructure(imported->blocks))) {
 			if (action == Ui::InputField::MimeAction::Check) {
 				return true;
 			}
-			if (auto markdown = markdownForLiteralHtmlImport(
-					*imported,
-					data)) {
-				imported = std::move(markdown);
+			if (!blockData) {
+				if (auto markdown = markdownForLiteralHtmlImport(
+						*imported,
+						data)) {
+					imported = std::move(markdown);
+				}
 			}
 			crl::on_main(this, [=, imported = std::move(*imported)]() mutable {
 				pasteImportedBlocks(std::move(imported));

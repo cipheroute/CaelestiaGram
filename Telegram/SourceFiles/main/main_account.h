@@ -37,6 +37,10 @@ public:
 	[[nodiscard]] Domain &domain() const {
 		return *_domain;
 	}
+	[[nodiscard]] int index() const {
+		return _index;
+	}
+	[[nodiscard]] uint64 proxyAccountUserId() const;
 
 	[[nodiscard]] Storage::Domain &domainLocal() const;
 
@@ -132,6 +136,7 @@ private:
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings);
 	void watchProxyChanges();
+	void applyAccountProxy(bool restartIfChanged);
 	void watchSessionChanges();
 	bool checkForUpdates(const MTP::Response &message);
 	bool checkForNewSession(const MTP::Response &message);
@@ -143,6 +148,7 @@ private:
 	void destroySession(DestroyReason reason);
 
 	const not_null<Domain*> _domain;
+	const int _index = 0;
 	const std::unique_ptr<Storage::Account> _local;
 
 	std::unique_ptr<MTP::Instance> _mtp;

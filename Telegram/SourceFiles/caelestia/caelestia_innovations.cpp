@@ -192,15 +192,77 @@ void SaveDuckingState(const std::shared_ptr<DuckingState> &state) {
 		Qt::CaseInsensitive) == 0;
 }
 
+[[nodiscard]] QString SinkInputHeaderField(const QString &block, QStringView key) {
+	for (const auto &rawLine : block.split(u'\n')) {
+		const auto line = rawLine.trimmed();
+		if (line.compare(u"Properties:"_q, Qt::CaseInsensitive) == 0) {
+			break;
+		}
+		if (!line.startsWith(key)) {
+			continue;
+		}
+		return line.mid(key.size()).trimmed();
+	}
+	return {};
+}
+
 [[nodiscard]] bool ContainsSelfAppIdentity(const QString &value) {
 	return value.contains(u"caelestia-gram"_q, Qt::CaseInsensitive)
 		|| value.contains(u"caelestiagram"_q, Qt::CaseInsensitive)
 		|| value.contains(u"telegram"_q, Qt::CaseInsensitive);
 }
 
+[[nodiscard]] base::flat_set<QString> ParseSelfClientIds(
+		const QString &clientsOutput,
+		const QString &selfPid) {
+	base::flat_set<QString> result;
+	const auto blocks = clientsOutput.split(u"Client #"_q, Qt::SkipEmptyParts);
+	for (const auto &block : blocks) {
+		const auto nl = block.indexOf(u'\n');
+		const auto id = (nl > 0 ? block.left(nl) : block).trimmed();
+		if (!IsNumericId(id)) {
+			continue;
+		}
+		const auto appProcPid = SinkInputProperty(block, u"application.process.id");
+		const auto pwSecPid = SinkInputProperty(block, u"pipewire.sec.pid");
+		const auto appBinary = SinkInputProperty(block, u"application.process.binary");
+		const auto appName = SinkInputProperty(block, u"application.name");
+		const auto appId = SinkInputProperty(block, u"application.id");
+		const auto portalAppId = SinkInputProperty(block, u"pipewire.access.portal.app_id");
+		const auto iconName = SinkInputProperty(block, u"application.icon_name");
+		const auto isSelf = (appProcPid == selfPid)
+			|| (pwSecPid == selfPid)
+			|| ContainsSelfAppIdentity(appBinary)
+			|| ContainsSelfAppIdentity(appName)
+			|| ContainsSelfAppIdentity(appId)
+			|| ContainsSelfAppIdentity(portalAppId)
+			|| ContainsSelfAppIdentity(iconName);
+		if (!isSelf) {
+			continue;
+		}
+		result.insert(id);
+		const auto objectId = SinkInputProperty(block, u"object.id");
+		if (IsNumericId(objectId)) {
+			result.insert(objectId);
+		}
+		const auto objectSerial = SinkInputProperty(block, u"object.serial");
+		if (IsNumericId(objectSerial)) {
+			result.insert(objectSerial);
+		}
+	}
+	return result;
+}
+
 [[nodiscard]] bool IsExcludedFromDucking(
 		const QString &block,
-		const QString &selfPid) {
+		const QString &selfPid,
+		const base::flat_set<QString> &selfClientIds) {
+	const auto headerClient = SinkInputHeaderField(block, u"Client:");
+	const auto propClientId = SinkInputProperty(block, u"client.id");
+	if ((!headerClient.isEmpty() && selfClientIds.contains(headerClient))
+		|| (!propClientId.isEmpty() && selfClientIds.contains(propClientId))) {
+		return true;
+	}
 	const auto appProcPid = SinkInputProperty(block, u"application.process.id");
 	const auto pwSecPid = SinkInputProperty(block, u"pipewire.sec.pid");
 	if (appProcPid == selfPid || pwSecPid == selfPid) {
@@ -211,11 +273,21 @@ void SaveDuckingState(const std::shared_ptr<DuckingState> &state) {
 	const auto appId = SinkInputProperty(block, u"application.id");
 	const auto portalAppId = SinkInputProperty(block, u"pipewire.access.portal.app_id");
 	const auto iconName = SinkInputProperty(block, u"application.icon_name");
+	const auto nodeName = SinkInputProperty(block, u"node.name");
+	const auto nodeDesc = SinkInputProperty(block, u"node.description");
+	const auto deviceDesc = SinkInputProperty(block, u"device.description");
+	const auto mediaName = SinkInputProperty(block, u"media.name");
+	const auto presenceKey = SinkInputProperty(block, u"app.presence.key");
 	if (ContainsSelfAppIdentity(appBinary)
 		|| ContainsSelfAppIdentity(appName)
 		|| ContainsSelfAppIdentity(appId)
 		|| ContainsSelfAppIdentity(portalAppId)
-		|| ContainsSelfAppIdentity(iconName)) {
+		|| ContainsSelfAppIdentity(iconName)
+		|| ContainsSelfAppIdentity(nodeName)
+		|| ContainsSelfAppIdentity(nodeDesc)
+		|| ContainsSelfAppIdentity(deviceDesc)
+		|| ContainsSelfAppIdentity(mediaName)
+		|| ContainsSelfAppIdentity(presenceKey)) {
 		return true;
 	}
 	const auto mediaRole = SinkInputProperty(block, u"media.role");
@@ -234,8 +306,6 @@ void SaveDuckingState(const std::shared_ptr<DuckingState> &state) {
 	const auto presencePlaceholder = SinkInputProperty(block, u"app.presence.placeholder");
 	const auto nodePassive = SinkInputProperty(block, u"node.passive");
 	const auto targetObject = SinkInputProperty(block, u"target.object");
-	const auto mediaName = SinkInputProperty(block, u"media.name");
-	const auto nodeName = SinkInputProperty(block, u"node.name");
 	const auto isLoopbackIdentity = [&](const QString &v) {
 		return v.contains(u"pw-loopback"_q, Qt::CaseInsensitive)
 			|| v.contains(u"loopback-"_q, Qt::CaseInsensitive)
@@ -272,12 +342,20 @@ void SaveDuckingState(const std::shared_ptr<DuckingState> &state) {
 [[nodiscard]] std::vector<ParsedSinkInput> ParseSinkInputs(
 		const QString &output,
 		const QString &selfPid) {
+	static const auto kSep = u"\n===CAELESTIA_SINK_INPUTS===\n"_q;
+	const auto sepIdx = output.indexOf(kSep);
+	const auto selfClientIds = (sepIdx >= 0)
+		? ParseSelfClientIds(output.left(sepIdx), selfPid)
+		: base::flat_set<QString>();
+	const auto sinksOutput = (sepIdx >= 0)
+		? output.mid(sepIdx + kSep.size())
+		: output;
 	std::vector<ParsedSinkInput> result;
-	const auto blocks = output.split(u"Sink Input #"_q, Qt::SkipEmptyParts);
+	const auto blocks = sinksOutput.split(u"Sink Input #"_q, Qt::SkipEmptyParts);
 	for (const auto &block : blocks) {
 		const auto nl = block.indexOf(u'\n');
 		const auto id = (nl > 0 ? block.left(nl) : block).trimmed();
-		if (!IsNumericId(id) || IsExcludedFromDucking(block, selfPid)) {
+		if (!IsNumericId(id) || IsExcludedFromDucking(block, selfPid, selfClientIds)) {
 			continue;
 		}
 		result.push_back({
@@ -690,7 +768,12 @@ void ApplyAudioDucking(
 			}
 		});
 	timeout->start(kDuckingTimeoutMs);
-	proc->start(u"pactl"_q, { u"list"_q, u"sink-inputs"_q });
+	proc->start(
+		u"sh"_q,
+		{
+			u"-c"_q,
+			u"pactl list clients 2>/dev/null; printf '\\n===CAELESTIA_SINK_INPUTS===\\n'; pactl list sink-inputs 2>/dev/null"_q,
+		});
 }
 
 void RecoverStaleDuckingState(const std::shared_ptr<DuckingState> &state) {
@@ -818,7 +901,12 @@ void RecoverStaleDuckingState(const std::shared_ptr<DuckingState> &state) {
 			}
 		});
 	timeout->start(kDuckingTimeoutMs);
-	proc->start(u"pactl"_q, { u"list"_q, u"sink-inputs"_q });
+	proc->start(
+		u"sh"_q,
+		{
+			u"-c"_q,
+			u"pactl list clients 2>/dev/null; printf '\\n===CAELESTIA_SINK_INPUTS===\\n'; pactl list sink-inputs 2>/dev/null"_q,
+		});
 }
 
 [[nodiscard]] bool IsCallStateDucking(Calls::Call::State state) {
@@ -841,11 +929,30 @@ void RecoverStaleDuckingState(const std::shared_ptr<DuckingState> &state) {
 		&& state != State::Ended;
 }
 
-[[nodiscard]] bool IsVoiceOrRoundPlaying() {
-	const auto s = Media::Player::instance()->getState(AudioMsgId::Type::Voice);
-	return s.id
-		&& !Media::Player::IsStoppedOrStopping(s.state)
-		&& !Media::Player::IsPausedOrPausing(s.state);
+[[nodiscard]] bool IsMixerTypePlaying(AudioMsgId::Type type) {
+	const auto mixer = Media::Player::mixer();
+	if (!mixer) {
+		return false;
+	}
+	const auto s = mixer->currentState(type);
+	if (!s.id
+		|| Media::Player::IsStoppedOrStopping(s.state)
+		|| Media::Player::IsPausedOrPausing(s.state)) {
+		return false;
+	}
+	if (type == AudioMsgId::Type::Song && mixer->getSongVolume() <= 0.001) {
+		return false;
+	}
+	if (type == AudioMsgId::Type::Video && mixer->getVideoVolume() <= 0.001) {
+		return false;
+	}
+	return true;
+}
+
+[[nodiscard]] bool IsAnyMediaAudioPlaying() {
+	return IsMixerTypePlaying(AudioMsgId::Type::Voice)
+		|| IsMixerTypePlaying(AudioMsgId::Type::Song)
+		|| IsMixerTypePlaying(AudioMsgId::Type::Video);
 }
 
 [[nodiscard]] QString SwitchKeyboardLayout(const QString &input) {
@@ -1169,28 +1276,47 @@ void StartInnovations() {
 		&QTimer::timeout,
 		app,
 		[=] {
-			state->voiceOrRoundActive = IsVoiceOrRoundPlaying();
+			state->voiceOrRoundActive = IsAnyMediaAudioPlaying();
 			updateDucking();
 		});
 
 	RecoverStaleDuckingState(state);
 
-	Media::Player::instance()->updatedNotifier(
-	) | rpl::on_next([=](const Media::Player::TrackState &track) {
-		if (track.id.type() != AudioMsgId::Type::Voice) {
-			return;
-		}
-		if (IsVoiceOrRoundPlaying()) {
+	const auto handleMediaUpdate = [=](
+			AudioMsgId::Type,
+			Media::Player::State trackState) {
+		if (IsAnyMediaAudioPlaying()) {
 			state->voiceStopGraceTimer->stop();
 			state->voiceOrRoundActive = true;
 			updateDucking();
-		} else if (Media::Player::IsStoppedAtEnd(track.state)) {
+		} else if (Media::Player::IsStoppedAtEnd(trackState)) {
 			state->voiceStopGraceTimer->start(kVoiceStopGraceMs);
 		} else {
 			state->voiceStopGraceTimer->stop();
 			state->voiceOrRoundActive = false;
 			updateDucking();
 		}
+	};
+
+	if (const auto mixer = Media::Player::mixer()) {
+		QObject::connect(
+			mixer,
+			&Media::Player::Mixer::updated,
+			app,
+			[=](const AudioMsgId &audio) {
+				const auto m = Media::Player::mixer();
+				const auto s = m ? m->currentState(audio.type()) : Media::Player::TrackState();
+				handleMediaUpdate(audio.type(), s.state);
+			});
+	}
+
+	Media::Player::instance()->updatedNotifier(
+	) | rpl::on_next([=](const Media::Player::TrackState &track) {
+		const auto type = track.id.type();
+		if (type != AudioMsgId::Type::Voice && type != AudioMsgId::Type::Song) {
+			return;
+		}
+		handleMediaUpdate(type, track.state);
 	}, lifetime);
 
 	Core::App().calls().currentCallValue(

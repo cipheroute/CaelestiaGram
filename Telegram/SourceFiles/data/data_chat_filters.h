@@ -84,6 +84,7 @@ public:
 	[[nodiscard]] MTPDialogFilter tl(FilterId replaceId = 0) const;
 
 	[[nodiscard]] FilterId id() const;
+	[[nodiscard]] bool isLocal() const;
 	[[nodiscard]] ChatFilterTitle title() const;
 	[[nodiscard]] const TextWithEntities &titleText() const;
 	[[nodiscard]] QString iconEmoji() const;
@@ -170,6 +171,7 @@ public:
 
 	[[nodiscard]] FilterId defaultId() const;
 	[[nodiscard]] FilterId lookupId(int index) const;
+	[[nodiscard]] FilterId nextLocalId() const;
 
 	bool loadNextExceptions(bool chatsListLoaded);
 
@@ -233,10 +235,15 @@ private:
 
 	void checkLoadMoreChatsLists();
 	void loadMoreChatsList(FilterId id);
+	void ensureLocalFoldersLoaded();
+	void saveLocalFoldersToDisk() const;
+	bool reapplyLocalOrder();
 
 	const not_null<Session*> _owner;
 
 	std::vector<ChatFilter> _list;
+	std::vector<FilterId> _localOrder;
+	bool _localFoldersLoaded = false;
 	base::flat_map<FilterId, std::unique_ptr<Dialogs::MainList>> _chatsLists;
 	rpl::event_stream<> _listChanged;
 	rpl::event_stream<FilterId> _isChatlistChanged;

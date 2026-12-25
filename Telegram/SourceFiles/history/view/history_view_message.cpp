@@ -1563,8 +1563,11 @@ QSize Message::performCountOptimalSize() {
 			const auto reactionsMaxWidth = st::msgPadding.left()
 				+ _reactions->maxWidth()
 				+ st::msgPadding.right();
+			const auto reactionsLimit = isCaelestiaWidePost()
+				? caelestiaBubbleWidthLimit()
+				: st::msgMaxWidth;
 			const auto reactionsLimited = std::min(
-				st::msgMaxWidth,
+				reactionsLimit,
 				reactionsMaxWidth);
 			accumulate_max(maxWidth, reactionsLimited);
 			accumulate_max(nonTextMax, reactionsLimited);
@@ -6733,7 +6736,7 @@ QRect Message::countGeometry() const {
 	//} else if (!Adaptive::Wide() && !out() && !fromChannel() && st::msgPhotoSkip - (hmaxwidth - hwidth) > 0) {
 	//	contentLeft += st::msgPhotoSkip - (hmaxwidth - hwidth);
 	}
-	if (!isCaelestiaWidePost()) {
+	if (!isCaelestiaWidePost() || !mediaDisplayed) {
 		accumulate_min(contentWidth, maxWidth());
 	}
 	accumulate_min(contentWidth, int(_bubbleWidthLimit));
@@ -6815,15 +6818,40 @@ int Message::countWideShift(const QRect &geometry, float64 progress) const {
 	return targetLeft - geometry.left();
 }
 
-bool Message::isCaelestiaWidePost() const {
-	const auto item = data();
-	const auto key = (context() == Context::Pinned)
+bool Message::IsCaelestiaWideElement(not_null<const Element*> view) {
+	const auto item = view->data();
+	if (item->isFakeAboutView()
+		|| view->context() == Context::MediaEditor
+		|| view->context() == Context::ContactPreview) {
+		return false;
+	}
+	if (Caelestia::Bool(u"wide_bubbles"_q, false)) {
+		return true;
+	}
+	const auto key = (view->context() == Context::Pinned)
 		? u"feed_wide_posts"_q
 		: u"wide_posts"_q;
 	return Caelestia::Bool(key)
 		&& item->isPost()
 		&& item->history()->peer->isBroadcast()
-		&& !hasOutLayout();
+		&& !view->hasOutLayout();
+}
+
+bool Message::isCaelestiaWidePost() const {
+	return IsCaelestiaWideElement(this);
+}
+
+int Message::caelestiaBubbleWidthLimit() const {
+	constexpr auto kMaxCustomBubbleWidth = 100000;
+	const auto customMax = Caelestia::Int(u"bubble_max_width"_q, 0);
+	if (customMax <= 0) {
+		return 0x3FFFFFF;
+	}
+	const auto clamped = std::min(customMax, kMaxCustomBubbleWidth);
+	return std::clamp(
+		style::ConvertScale(clamped),
+		st::msgMaxWidth,
+		0x3FFFFFF);
 }
 
 Ui::BubbleRounding Message::countMessageRounding() const {
@@ -6924,17 +6952,20 @@ int Message::resizeContentGetHeight(int newWidth) {
 			contentWidth -= size->width() + (st::msgPhotoSkip - st::historyFastShareSize);
 		}
 	}
-	if (!isCaelestiaWidePost()) {
+	const auto wideLayout = isCaelestiaWidePost();
+	if (!wideLayout || !mediaDisplayed) {
 		accumulate_min(contentWidth, maxWidth());
 	}
-	_bubbleWidthLimit = ((UnlimitedMessageWidth.value() && !mediaDisplayed)
-		|| isCaelestiaWidePost())
+	const auto baseLimit = std::max({
+		st::msgMaxWidth,
+		monospaceMaxWidth(),
+		mediaDisplayed ? media->bubbleWidthLimit() : 0,
+	});
+	_bubbleWidthLimit = (UnlimitedMessageWidth.value() && !mediaDisplayed)
 		? 0x3FFFFFF
-		: std::max({
-			st::msgMaxWidth,
-			monospaceMaxWidth(),
-			mediaDisplayed ? media->bubbleWidthLimit() : 0,
-		});
+		: wideLayout
+		? std::max(baseLimit, caelestiaBubbleWidthLimit())
+		: baseLimit;
 	accumulate_min(contentWidth, int(_bubbleWidthLimit));
 	const auto textualWidth = bubbleTextualWidth();
 	if (mediaDisplayed) {

@@ -100,6 +100,10 @@ void AllowGhostRead(uint64 peerId);
 [[nodiscard]] bool EditHistoryEnabled();
 
 [[nodiscard]] int RecentStickersLimit(int serverLimit);
+[[nodiscard]] int RecentStickersDisplayLimit(int defaultDisplayLimit);
+[[nodiscard]] bool IsRecentStickersExpanded();
+[[nodiscard]] int FavedStickersLimit(int serverLimit);
+[[nodiscard]] bool IsFavedStickersExpanded();
 
 enum class PhoneMode {
 	Shown,

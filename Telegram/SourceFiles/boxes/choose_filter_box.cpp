@@ -213,12 +213,13 @@ void ChangeFilterById(
 		const auto was = *i;
 		const auto filter = ChangedFilter(was, history, add);
 		history->owner().chatsFilters().set(filter);
-		history->session().api().request(MTPmessages_UpdateDialogFilter(
-			MTP_flags(MTPmessages_UpdateDialogFilter::Flag::f_filter),
-			MTP_int(filter.id()),
-			filter.tl()
-		)).done([=, chat = history->peer->name(), name = filter.title()] {
-			const auto account = not_null(&history->session().account());
+		const auto showToast = [
+			session = &history->session(),
+			add,
+			chat = history->peer->name(),
+			name = filter.title()
+		] {
+			const auto account = not_null(&session->account());
 			if (const auto controller = Core::App().windowFor(account)) {
 				const auto isStatic = name.isStatic;
 				controller->showToast({
@@ -232,12 +233,21 @@ void ChangeFilterById(
 							Ui::Text::Wrapped(name.text, EntityType::Bold),
 							tr::marked),
 					.textContext = Core::TextContext({
-						.session = &history->session(),
+						.session = session,
 						.customEmojiLoopLimit = isStatic ? -1 : 0,
 					}),
 				});
 			}
-		}).fail([=](const MTP::Error &error) {
+		};
+		if (filter.isLocal()) {
+			showToast();
+			return;
+		}
+		history->session().api().request(MTPmessages_UpdateDialogFilter(
+			MTP_flags(MTPmessages_UpdateDialogFilter::Flag::f_filter),
+			MTP_int(filter.id()),
+			filter.tl()
+		)).done(showToast).fail([=](const MTP::Error &error) {
 			LOG(("API Error: failed to %1 a dialog to a folder. %2")
 				.arg(add ? u"add"_q : u"remove"_q)
 				.arg(error.type()));
@@ -396,7 +406,12 @@ void FillChooseFilterMenu(
 	const auto limit = [session = &controller->session()] {
 		return Data::PremiumLimits(session).dialogFiltersCurrent();
 	};
-	if ((list.size() - 1) < limit()) {
+	const auto countServerFilters = [](const std::vector<Data::ChatFilter> &v) {
+		return int(ranges::count_if(v, [](const Data::ChatFilter &f) {
+			return f.id() && !f.isLocal();
+		}));
+	};
+	if (countServerFilters(list) < limit()) {
 		menu->addAction(tr::lng_filters_create(tr::now), [=] {
 			const auto strong = weak.get();
 			if (!strong) {
@@ -404,7 +419,7 @@ void FillChooseFilterMenu(
 			}
 			const auto session = &strong->session();
 			const auto &list = session->data().chatsFilters().list();
-			if ((list.size() - 1) >= limit()) {
+			if (countServerFilters(list) >= limit()) {
 				return;
 			}
 			const auto chooseNextId = [&] {

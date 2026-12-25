@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/shortcuts.h"
+#include "core/ui_integration.h"
 #include "core/update_checker.h"
 #include "data/components/recent_peers.h"
 #include "data/components/sponsored_messages.h"
@@ -89,6 +90,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/jump_down_button.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/effects/ripple_animation.h"
+#include "ui/filter_icons.h"
+#include "ui/text/text_options.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/buttons.h"
@@ -113,8 +116,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QPointer>
 #include <QtCore/QSet>
 #include <QtGui/QFontMetricsF>
+#include <QtGui/QLinearGradient>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
+#include <QtGui/QWheelEvent>
 
 #include <cmath>
 #include <memory>
@@ -244,18 +249,31 @@ QImage CommunityAddChatNarrowButton::prepareRippleMask() const {
 	return Ui::RippleAnimation::RoundRectMask(size(), height() / 2);
 }
 
-constexpr auto kMaxCaelestiaBarItems = 6;
+constexpr auto kMaxCaelestiaBarItems = 16;
 constexpr auto kCaelestiaConfigDebounceMs = crl::time(35);
 constexpr auto kSearchMorphDurationMs = crl::time(280);
+constexpr auto kSearchMorphExpressiveDurationMs = crl::time(320);
+constexpr auto kBarToggleDurationMs = crl::time(280);
 constexpr auto kNarrowMorphDurationMs = crl::time(260);
 
 struct CaelestiaBarConfig {
 	bool enabled = true;
+	bool showFolderTitles = false;
+	bool scrollMode = false;
 	QStringList items = {
 		u"caelestia_settings"_q,
 		u"archive"_q,
 		u"saved"_q,
 	};
+};
+
+struct CaelestiaBarFolderInfo {
+	bool found = false;
+	QString plainTitle;
+	Data::ChatFilterTitle title;
+	const style::icon *normalIcon = nullptr;
+	const style::icon *activeIcon = nullptr;
+	const style::icon *menuIcon = nullptr;
 };
 
 [[nodiscard]] QString CaelestiaConfigFilePath() {
@@ -281,7 +299,7 @@ struct CaelestiaBarConfig {
 	return false;
 }
 
-[[nodiscard]] CaelestiaBarConfig LoadCaelestiaBarConfig() {
+[[nodiscard]] CaelestiaBarConfig LoadCaelestiaBarConfig(bool forceReload = false) {
 	struct CachedBar {
 		bool loaded = false;
 		bool existed = false;
@@ -295,7 +313,8 @@ struct CaelestiaBarConfig {
 	const auto exists = info.exists();
 	const auto fileSize = exists ? info.size() : qint64(-1);
 	const auto lastModified = exists ? info.lastModified() : QDateTime();
-	if (sCache.loaded
+	if (!forceReload
+		&& sCache.loaded
 		&& sCache.existed == exists
 		&& (!exists
 			|| (sCache.size == fileSize && sCache.mtime == lastModified))) {
@@ -322,6 +341,14 @@ struct CaelestiaBarConfig {
 	const auto enabledIt = barObj.constFind(QLatin1String("enabled"));
 	if (enabledIt != barObj.constEnd() && enabledIt->isBool()) {
 		result.enabled = enabledIt->toBool();
+	}
+	const auto showTitlesIt = barObj.constFind(QLatin1String("showFolderTitles"));
+	if (showTitlesIt != barObj.constEnd() && showTitlesIt->isBool()) {
+		result.showFolderTitles = showTitlesIt->toBool();
+	}
+	const auto scrollModeIt = barObj.constFind(QLatin1String("scrollMode"));
+	if (scrollModeIt != barObj.constEnd() && scrollModeIt->isBool()) {
+		result.scrollMode = scrollModeIt->toBool();
 	}
 	const auto itemsIt = barObj.constFind(QLatin1String("items"));
 	if (itemsIt != barObj.constEnd() && itemsIt->isArray()) {
@@ -355,12 +382,13 @@ class CaelestiaBarWidget final
 	, public Ui::AbstractTooltipShower {
 public:
 	struct Callbacks {
+		Main::Session *session = nullptr;
 		Fn<void()> focusSearch;
 		Fn<void()> onSearchAnimStep;
 		Fn<void(const QString &)> executeAction;
 		Fn<bool(const QString &)> isItemActive;
-		Fn<QString(FilterId)> folderTitleLookup;
-		Fn<void()> onConfigChanged;
+		Fn<CaelestiaBarFolderInfo(FilterId)> folderInfoLookup;
+		Fn<void(bool enabledChanged)> onConfigChanged;
 	};
 
 	CaelestiaBarWidget(not_null<QWidget*> parent, Callbacks callbacks);
@@ -383,7 +411,8 @@ public:
 	void setSearchExpanded(bool expanded);
 	void setRightReserved(int px);
 	void setOpacityFactor(float64 opacity);
-	void refreshItems();
+	void setBarTransition(float64 progress);
+	void refreshItems(bool animate = false);
 	void syncActiveStates();
 
 	QString tooltipText() const override;
@@ -396,6 +425,7 @@ protected:
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
 
 private:
@@ -403,8 +433,13 @@ private:
 		QString id;
 		QString label;
 		QString tooltip;
+		Ui::Text::String richLabel;
 		const style::icon *icon = nullptr;
+		const style::icon *activeIcon = nullptr;
+		const style::icon *menuIcon = nullptr;
+		bool isFolder = false;
 		bool active = false;
+		bool removing = false;
 		float64 visProg = 1.0;
 		float64 visTarget = 1.0;
 		float64 visVel = 0.0;
@@ -424,16 +459,19 @@ private:
 		QRectF capsuleRect;
 		QRectF overflowRect;
 		std::vector<QRectF> itemRects;
+		float64 contentWidth = 0.0;
+		float64 maxScroll = 0.0;
 		int visibleCount = 0;
 		bool overflowNeeded = false;
 		bool anyOverflowActive = false;
 	};
 
 	void ensureWatcherPaths(bool reattach = false);
-	void reloadConfig();
+	void reloadConfig(bool forceReload = false);
 	[[nodiscard]] Layout computeLayout(bool updateTargets = false);
 	void ensureTicker();
 	void stepSprings(crl::time now);
+	void scrollItemIntoView(int idx);
 	[[nodiscard]] int hitTest(const QPointF &pos, const Layout &layout) const;
 	void showOverflowMenu(const Layout &layout);
 	[[nodiscard]] QFont labelFont() const;
@@ -446,11 +484,16 @@ private:
 	QFileSystemWatcher _watcher;
 	base::Timer _reloadTimer;
 
-	int _rightReserved = 0;
+	float64 _rightReserved = 0.0;
+	float64 _rightReservedTarget = 0.0;
+	float64 _rightReservedVel = 0.0;
+	bool _rightReservedInit = false;
 	float64 _opacityFactor = 1.0;
+	float64 _barTransition = 1.0;
 
 	bool _searchExpanded = false;
 	float64 _searchProg = 0.0;
+	float64 _searchLayoutProg = 0.0;
 	float64 _searchStart = 0.0;
 	float64 _searchTarget = 0.0;
 	Ui::Animations::Basic _searchAnim;
@@ -472,6 +515,17 @@ private:
 	float64 _hoverOpacity = 0.0;
 	bool _hoverInit = false;
 
+	float64 _scrollOffset = 0.0;
+	float64 _scrollTarget = 0.0;
+	float64 _scrollVel = 0.0;
+	bool _scrollCoasting = false;
+	bool _dragPossible = false;
+	bool _dragActive = false;
+	float64 _dragStartX = 0.0;
+	float64 _dragLastX = 0.0;
+	float64 _dragVelocity = 0.0;
+	crl::time _dragLastMs = 0;
+
 	int _hoveredSlot = -1; // -2: search, -1: none, 0..n-1: item, 100: overflow
 	int _pressedSlot = -1;
 
@@ -487,12 +541,12 @@ CaelestiaBarWidget::CaelestiaBarWidget(
 : RpWidget(parent)
 , _callbacks(std::move(callbacks))
 , _configPath(CaelestiaConfigFilePath())
-, _reloadTimer([=] { reloadConfig(); }) {
+, _reloadTimer([=] { reloadConfig(false); }) {
 	setMouseTracking(true);
 	setCursor(style::cur_pointer);
 
-	_config = LoadCaelestiaBarConfig();
-	refreshItems();
+	_config = LoadCaelestiaBarConfig(true);
+	refreshItems(false);
 	ensureWatcherPaths(false);
 
 	const auto onFsEvent = [=](const QString &) {
@@ -509,6 +563,14 @@ CaelestiaBarWidget::CaelestiaBarWidget(
 		&QFileSystemWatcher::fileChanged,
 		this,
 		onFsEvent);
+
+	Caelestia::Config::Instance().changes(
+	) | rpl::filter([](const QString &key) {
+		return key == u"caelestia_bar_rev"_q;
+	}) | rpl::on_next([=] {
+		_reloadTimer.cancel();
+		reloadConfig(true);
+	}, lifetime());
 }
 
 CaelestiaBarWidget::~CaelestiaBarWidget() {
@@ -563,15 +625,25 @@ void CaelestiaBarWidget::ensureWatcherPaths(bool reattach) {
 	}
 }
 
-void CaelestiaBarWidget::reloadConfig() {
-	const auto next = LoadCaelestiaBarConfig();
+void CaelestiaBarWidget::reloadConfig(bool forceReload) {
+	const auto next = LoadCaelestiaBarConfig(forceReload);
 	const auto enabledChanged = (next.enabled != _config.enabled);
 	const auto itemsChanged = (next.items != _config.items);
+	const auto titlesChanged = (next.showFolderTitles != _config.showFolderTitles);
+	const auto scrollChanged = (next.scrollMode != _config.scrollMode);
 	_config = next;
-	if (itemsChanged || enabledChanged) {
-		refreshItems();
+	if (scrollChanged && !_config.scrollMode) {
+		_scrollOffset = 0.0;
+		_scrollTarget = 0.0;
+		_scrollVel = 0.0;
+		_scrollCoasting = false;
+		_dragPossible = false;
+		_dragActive = false;
+	}
+	if (itemsChanged || titlesChanged || scrollChanged || enabledChanged) {
+		refreshItems(true);
 		if (_callbacks.onConfigChanged) {
-			_callbacks.onConfigChanged();
+			_callbacks.onConfigChanged(enabledChanged);
 		}
 		update();
 	}
@@ -583,13 +655,30 @@ QFont CaelestiaBarWidget::labelFont() const {
 	return font;
 }
 
-void CaelestiaBarWidget::refreshItems() {
+void CaelestiaBarWidget::refreshItems(bool animate) {
+	const auto allowAnimate = animate && !anim::Disabled() && isVisible();
 	std::vector<DockItem> next;
-	next.reserve(_config.items.size());
+	next.reserve(_config.items.size() + _items.size());
 	const auto font = labelFont();
 	const auto metrics = QFontMetricsF(font);
+	const auto weak = QPointer<CaelestiaBarWidget>(this);
+	const auto folderIconVisualW = float64(style::ConvertScale(26));
+	const auto maxFolderLabelW = float64(style::ConvertScale(
+		_config.scrollMode ? 112 : 84));
+	const auto maxNormalLabelW = float64(style::ConvertScale(72));
 
-	for (const auto &rawId : _config.items) {
+	auto consumedPrev = std::vector<bool>(_items.size(), false);
+	const auto findPrev = [&](const QString &id) -> int {
+		for (auto i = 0; i < int(_items.size()); ++i) {
+			if (!consumedPrev[i] && _items[i].id == id) {
+				consumedPrev[i] = true;
+				return i;
+			}
+		}
+		return -1;
+	};
+
+	const auto buildItem = [&](const QString &rawId, bool forceActiveArchive) -> std::optional<DockItem> {
 		const auto id = (rawId == u"new_chat"_q) ? u"contacts"_q : rawId;
 		DockItem item;
 		item.id = id;
@@ -597,106 +686,164 @@ void CaelestiaBarWidget::refreshItems() {
 			item.label = u"Caelestia"_q;
 			item.tooltip = u"Настройки CaelestiaGram"_q;
 			item.icon = &st::menuIconPalette;
+			item.menuIcon = item.icon;
 		} else if (id == u"archive"_q) {
 			item.label = u"Архив"_q;
 			item.tooltip = u"Архив"_q;
 			item.icon = &st::menuIconArchive;
+			item.activeIcon = &st::menuIconArchiveOpen;
+			item.menuIcon = &st::menuIconArchive;
 		} else if (id == u"saved"_q) {
 			item.label = u"Избранное"_q;
 			item.tooltip = u"Избранное"_q;
 			item.icon = &st::menuIconSavedMessages;
+			item.menuIcon = item.icon;
 		} else if (id == u"unread"_q) {
 			item.label = u"Непрочит."_q;
 			item.tooltip = u"Только непрочитанные"_q;
 			item.icon = &st::menuIconMarkUnread;
+			item.menuIcon = item.icon;
 		} else if (id == u"contacts"_q) {
 			item.label = u"Контакты"_q;
 			item.tooltip = u"Контакты"_q;
 			item.icon = &st::menuIconGroups;
+			item.menuIcon = item.icon;
 		} else if (id == u"settings"_q) {
 			item.label = u"Настройки"_q;
 			item.tooltip = u"Настройки Telegram"_q;
 			item.icon = &st::menuIconSettings;
+			item.menuIcon = item.icon;
 		} else if (id.startsWith(u"folder:"_q)) {
 			const auto filterId = FilterId(id.mid(7).toInt());
-			const auto title = _callbacks.folderTitleLookup
-				? _callbacks.folderTitleLookup(filterId)
-				: QString();
-			if (title.isEmpty()) {
-				continue;
+			const auto info = _callbacks.folderInfoLookup
+				? _callbacks.folderInfoLookup(filterId)
+				: CaelestiaBarFolderInfo{};
+			if (!info.found) {
+				return std::nullopt;
 			}
-			item.label = title;
-			item.tooltip = title;
-			item.icon = &st::menuIconShowInFolder;
+			item.isFolder = true;
+			item.label = info.plainTitle;
+			item.tooltip = info.plainTitle;
+			item.icon = info.normalIcon ? info.normalIcon : &st::menuIconShowInFolder;
+			item.activeIcon = info.activeIcon ? info.activeIcon : item.icon;
+			item.menuIcon = info.menuIcon ? info.menuIcon : item.icon;
+			if (_callbacks.session && !info.title.text.empty()) {
+				const auto context = Core::TextContext({
+					.session = _callbacks.session,
+					.repaint = [weak] {
+						if (weak) {
+							weak->update();
+						}
+					},
+					.customEmojiLoopLimit = info.title.isStatic ? -1 : 0,
+				});
+				item.richLabel.setMarkedText(
+					st::semiboldTextStyle,
+					info.title.text,
+					Ui::NameTextOptions(),
+					context);
+			}
 		} else {
-			continue;
+			return std::nullopt;
 		}
 
-		const auto active = _callbacks.isItemActive
-			? _callbacks.isItemActive(id)
-			: false;
+		const auto active = forceActiveArchive
+			? true
+			: (_callbacks.isItemActive ? _callbacks.isItemActive(id) : false);
 		item.active = active;
 		if (id == u"archive"_q && item.active) {
-			item.icon = &st::menuIconArchiveOpen;
+			item.menuIcon = &st::menuIconArchiveOpen;
 		}
-		const auto labelW = std::min<float64>(
-			metrics.horizontalAdvance(item.label),
-			float64(style::ConvertScale(72)));
-		item.expandedW = float64(style::ConvertScale(6)
-			+ item.icon->width()
-			+ style::ConvertScale(4))
+
+		const auto rawIconW = item.icon ? float64(item.icon->width()) : 0.0;
+		const auto visualIconW = item.isFolder
+			? std::min<float64>(rawIconW, folderIconVisualW)
+			: rawIconW;
+		const auto labelW = (item.isFolder && !item.richLabel.isEmpty())
+			? std::min<float64>(
+				float64(item.richLabel.maxWidth()),
+				maxFolderLabelW)
+			: std::min<float64>(
+				metrics.horizontalAdvance(item.label),
+				maxNormalLabelW);
+		item.expandedW = float64(style::ConvertScale(6))
+			+ visualIconW
+			+ float64(style::ConvertScale(4))
 			+ labelW
 			+ float64(style::ConvertScale(10));
 
-		const auto prevIt = std::find_if(
-			_items.begin(),
-			_items.end(),
-			[&](const DockItem &old) { return old.id == id; });
-		if (prevIt != _items.end()) {
-			item.visProg = prevIt->visProg;
-			item.visVel = prevIt->visVel;
-			item.activeProg = prevIt->activeProg;
-			item.activeVel = prevIt->activeVel;
-			item.expandProg = prevIt->expandProg;
-			item.expandVel = prevIt->expandVel;
-			item.lastActivatedSeq = (!prevIt->active && active)
+		const auto prevIdx = findPrev(id);
+		if (prevIdx >= 0) {
+			const auto &old = _items[prevIdx];
+			item.visProg = old.visProg;
+			item.visVel = old.visVel;
+			item.activeProg = old.activeProg;
+			item.activeVel = old.activeVel;
+			item.expandProg = old.expandProg;
+			item.expandVel = old.expandVel;
+			item.lastActivatedSeq = (!old.active && active)
 				? ++_activationSeq
-				: prevIt->lastActivatedSeq;
-			item.initialized = prevIt->initialized;
+				: old.lastActivatedSeq;
+			item.initialized = old.initialized;
 		} else {
 			item.activeProg = item.active ? 1.0 : 0.0;
 			item.activeTarget = item.activeProg;
 			if (item.active) {
 				item.lastActivatedSeq = ++_activationSeq;
 			}
+			if (allowAnimate) {
+				item.visProg = 0.0;
+				item.visVel = 0.0;
+				item.visTarget = 1.0;
+				item.expandProg = 0.0;
+				item.initialized = true;
+			}
 		}
 		item.activeTarget = item.active ? 1.0 : 0.0;
-		next.push_back(std::move(item));
+		return item;
+	};
+
+	for (const auto &rawId : _config.items) {
+		if (auto item = buildItem(rawId, false)) {
+			next.push_back(std::move(*item));
+		}
 	}
 	if (!_config.items.contains(u"archive"_q)
 		&& _callbacks.isItemActive
 		&& _callbacks.isItemActive(u"archive"_q)) {
-		DockItem item;
-		item.id = u"archive"_q;
-		item.label = u"Архив"_q;
-		item.tooltip = u"Архив"_q;
-		item.icon = &st::menuIconArchiveOpen;
-		item.active = true;
-		item.lastActivatedSeq = ++_activationSeq;
-		const auto labelW = std::min<float64>(
-			metrics.horizontalAdvance(item.label),
-			float64(style::ConvertScale(72)));
-		item.expandedW = float64(style::ConvertScale(6)
-			+ item.icon->width()
-			+ style::ConvertScale(4))
-			+ labelW
-			+ float64(style::ConvertScale(10));
-		item.activeProg = 1.0;
-		item.activeTarget = 1.0;
-		next.push_back(std::move(item));
+		if (auto item = buildItem(u"archive"_q, true)) {
+			next.push_back(std::move(*item));
+		}
 	}
+
+	if (allowAnimate) {
+		for (auto i = 0; i < int(_items.size()); ++i) {
+			if (consumedPrev[i]) {
+				continue;
+			}
+			auto ghost = std::move(_items[i]);
+			if (ghost.visProg <= 0.02) {
+				continue;
+			}
+			ghost.removing = true;
+			ghost.active = false;
+			ghost.visTarget = 0.0;
+			ghost.activeTarget = 0.0;
+			ghost.expandTarget = 0.0;
+			ghost.initialized = true;
+			const auto insertPos = std::min<int>(i, int(next.size()));
+			next.insert(next.begin() + insertPos, std::move(ghost));
+		}
+	}
+
 	_items = std::move(next);
 	[[maybe_unused]] const auto layout = computeLayout(true);
+	if (_config.scrollMode) {
+		_scrollTarget = std::clamp<float64>(_scrollTarget, 0.0, layout.maxScroll);
+		if (!allowAnimate) {
+			_scrollOffset = _scrollTarget;
+		}
+	}
 	ensureTicker();
 	update();
 }
@@ -706,15 +853,20 @@ void CaelestiaBarWidget::syncActiveStates() {
 		const auto archiveOpen = _callbacks.isItemActive
 			&& _callbacks.isItemActive(u"archive"_q);
 		const auto hasTempArchive = ranges::any_of(_items, [](const DockItem &it) {
-			return it.id == u"archive"_q;
+			return !it.removing && it.id == u"archive"_q;
 		});
 		if (archiveOpen != hasTempArchive) {
-			refreshItems();
+			refreshItems(true);
 			return;
 		}
 	}
 	auto changed = false;
-	for (auto &item : _items) {
+	auto newlyActivatedIdx = -1;
+	for (auto i = 0; i < int(_items.size()); ++i) {
+		auto &item = _items[i];
+		if (item.removing) {
+			continue;
+		}
 		const auto active = _callbacks.isItemActive
 			? _callbacks.isItemActive(item.id)
 			: false;
@@ -723,9 +875,10 @@ void CaelestiaBarWidget::syncActiveStates() {
 			item.activeTarget = active ? 1.0 : 0.0;
 			if (active) {
 				item.lastActivatedSeq = ++_activationSeq;
+				newlyActivatedIdx = i;
 			}
 			if (item.id == u"archive"_q) {
-				item.icon = active
+				item.menuIcon = active
 					? &st::menuIconArchiveOpen
 					: &st::menuIconArchive;
 			}
@@ -734,15 +887,31 @@ void CaelestiaBarWidget::syncActiveStates() {
 	}
 	if (changed) {
 		[[maybe_unused]] const auto layout = computeLayout(true);
+		if (_config.scrollMode && newlyActivatedIdx >= 0) {
+			scrollItemIntoView(newlyActivatedIdx);
+		}
 		ensureTicker();
 		update();
 	}
 }
 
 void CaelestiaBarWidget::setRightReserved(int px) {
-	const auto clamped = std::max(0, px);
-	if (_rightReserved != clamped) {
+	const auto clamped = float64(std::max(0, px));
+	if (!_rightReservedInit) {
+		_rightReservedInit = true;
 		_rightReserved = clamped;
+		_rightReservedTarget = clamped;
+		_rightReservedVel = 0.0;
+		computeLayout(true);
+		update();
+		return;
+	}
+	if (_rightReservedTarget != clamped) {
+		_rightReservedTarget = clamped;
+		if (anim::Disabled() || !isVisible()) {
+			_rightReserved = clamped;
+			_rightReservedVel = 0.0;
+		}
 		computeLayout(true);
 		ensureTicker();
 		update();
@@ -753,6 +922,14 @@ void CaelestiaBarWidget::setOpacityFactor(float64 opacity) {
 	const auto clamped = std::clamp<float64>(opacity, 0.0, 1.0);
 	if (_opacityFactor != clamped) {
 		_opacityFactor = clamped;
+		update();
+	}
+}
+
+void CaelestiaBarWidget::setBarTransition(float64 progress) {
+	const auto clamped = std::clamp<float64>(progress, 0.0, 1.0);
+	if (_barTransition != clamped) {
+		_barTransition = clamped;
 		update();
 	}
 }
@@ -768,6 +945,7 @@ void CaelestiaBarWidget::setSearchExpanded(bool expanded) {
 	if (anim::Disabled() || !isVisible()) {
 		_searchAnim.stop();
 		_searchProg = goal;
+		_searchLayoutProg = goal;
 		_searchStart = goal;
 		_searchTarget = goal;
 		if (_callbacks.onSearchAnimStep) {
@@ -778,22 +956,38 @@ void CaelestiaBarWidget::setSearchExpanded(bool expanded) {
 	}
 	_searchStart = _searchProg;
 	_searchTarget = goal;
+	const auto expressive = Caelestia::ThemeManager::Instance().expressiveMotion();
+	const auto duration = expressive
+		? kSearchMorphExpressiveDurationMs
+		: kSearchMorphDurationMs;
 	const auto weak = QPointer<CaelestiaBarWidget>(this);
-	_searchAnim.init([weak](crl::time now) {
+	_searchAnim.init([weak, expressive, duration](crl::time now) {
 		if (!weak) {
 			return false;
 		}
 		const auto dt = std::clamp<float64>(
 			float64(std::max<crl::time>(0, now - weak->_searchAnim.started()))
-				/ float64(kSearchMorphDurationMs),
+				/ float64(duration),
 			0.0,
 			1.0);
-		const auto val = (dt >= 1.0)
-			? weak->_searchTarget
-			: (weak->_searchStart + anim::expressiveSpatial(
-				weak->_searchTarget - weak->_searchStart,
-				dt));
-		weak->_searchProg = std::clamp<float64>(val, 0.0, 1.0);
+		const auto delta = weak->_searchTarget - weak->_searchStart;
+		float64 rawVal = weak->_searchTarget;
+		if (dt < 1.0) {
+			if (expressive) {
+				if (delta > 0.0) {
+					// Subtle tactile jelly overshoot on expansion.
+					const auto back = anim::easeOutBack(delta, dt);
+					const auto spatial = anim::expressiveSpatial(delta, dt);
+					rawVal = weak->_searchStart + (0.45 * back + 0.55 * spatial);
+				} else {
+					rawVal = weak->_searchStart + anim::expressiveSpatial(delta, dt);
+				}
+			} else {
+				rawVal = weak->_searchStart + anim::easeOutCubic(delta, dt);
+			}
+		}
+		weak->_searchLayoutProg = std::clamp<float64>(rawVal, 0.0, expressive ? 1.04 : 1.0);
+		weak->_searchProg = std::clamp<float64>(rawVal, 0.0, 1.0);
 		[[maybe_unused]] const auto l = weak->computeLayout(true);
 		weak->ensureTicker();
 		if (weak->_callbacks.onSearchAnimStep) {
@@ -810,6 +1004,37 @@ void CaelestiaBarWidget::setSearchExpanded(bool expanded) {
 	}
 }
 
+void CaelestiaBarWidget::scrollItemIntoView(int idx) {
+	if (!_config.scrollMode || idx < 0 || idx >= int(_items.size())) {
+		return;
+	}
+	const auto layout = computeLayout(false);
+	if (layout.maxScroll <= 0.5 || idx >= int(layout.itemRects.size())) {
+		return;
+	}
+	const auto cap = layout.capsuleRect;
+	if (cap.width() <= 2.0) {
+		return;
+	}
+	const auto &itemRect = layout.itemRects[idx];
+	const auto pad = float64(style::ConvertScale(10));
+	const auto visLeft = cap.left() + pad;
+	const auto visRight = cap.right() - pad;
+	auto delta = 0.0;
+	if (itemRect.left() < visLeft) {
+		delta = itemRect.left() - visLeft;
+	} else if (itemRect.right() > visRight) {
+		delta = itemRect.right() - visRight;
+	}
+	if (std::abs(delta) > 0.5) {
+		_scrollCoasting = false;
+		_scrollTarget = std::clamp<float64>(
+			_scrollOffset + delta,
+			0.0,
+			layout.maxScroll);
+	}
+}
+
 auto CaelestiaBarWidget::computeLayout(bool updateTargets) -> Layout {
 	Layout out;
 	const auto h = std::max(1, height());
@@ -821,9 +1046,14 @@ auto CaelestiaBarWidget::computeLayout(bool updateTargets) -> Layout {
 	const auto compactW = float64(style::ConvertScale(34));
 	const auto innerH = std::max<float64>(1.0, searchSize - 2.0 * capsulePad);
 	const auto minDockW = 2.0 * capsulePad + compactW;
+	const auto expressive = Caelestia::ThemeManager::Instance().expressiveMotion();
+	const auto expandMax = expressive ? 1.06 : 1.0;
 
 	auto expandedSearchW = float64(w);
-	if (!_items.empty() && float64(w) >= float64(style::ConvertScale(210))) {
+	const auto hasLiveItems = ranges::any_of(_items, [](const DockItem &it) {
+		return !it.removing;
+	});
+	if (hasLiveItems && float64(w) >= float64(style::ConvertScale(210))) {
 		const auto desired = std::clamp<float64>(
 			float64(w) * 0.60,
 			float64(style::ConvertScale(156)),
@@ -833,20 +1063,26 @@ auto CaelestiaBarWidget::computeLayout(bool updateTargets) -> Layout {
 			std::max<float64>(searchSize, float64(w) - barGap - minDockW));
 	}
 	const auto searchW = std::clamp<float64>(
-		searchSize + (expandedSearchW - searchSize) * _searchProg,
+		searchSize + (expandedSearchW - searchSize) * _searchLayoutProg,
 		searchSize,
 		float64(w));
 	out.searchRect = QRectF(0.0, 0.0, searchW, searchSize);
 
 	const auto dockStartX = searchW + barGap;
-	const auto rightKeep = _searchExpanded ? 0 : _rightReserved;
+	const auto rightKeep = _searchExpanded ? 0.0 : _rightReserved;
 	const auto dockAvailW = std::max<float64>(
 		0.0,
-		float64(width() - rightKeep) - dockStartX);
+		float64(width()) - rightKeep - dockStartX);
 
 	const auto n = int(_items.size());
+	std::vector<int> liveIndices;
+	liveIndices.reserve(n);
 	std::vector<int> activeOrder;
 	for (auto i = 0; i < n; ++i) {
+		if (_items[i].removing) {
+			continue;
+		}
+		liveIndices.push_back(i);
 		if (_items[i].active) {
 			activeOrder.push_back(i);
 		}
@@ -858,63 +1094,106 @@ auto CaelestiaBarWidget::computeLayout(bool updateTargets) -> Layout {
 		return a < b;
 	});
 
-	auto primaryIdx = -1;
-	if (!_searchExpanded && _searchProg < 0.15 && !activeOrder.empty()) {
-		const auto cand = activeOrder[0];
-		if ((2.0 * capsulePad + _items[cand].expandedW) <= dockAvailW + 0.5) {
-			primaryIdx = cand;
-		}
-	}
-	const auto baseItemW = [&](int idx) {
-		return (idx == primaryIdx) ? _items[idx].expandedW : compactW;
-	};
+	const auto searchQuiet = !_searchExpanded && _searchProg < 0.15;
+	std::vector<bool> expandAllowed(n, false);
+	std::vector<bool> itemVisible(n, false);
 
-	auto usedBaseW = 2.0 * capsulePad;
-	if (n == 0 || dockAvailW < minDockW) {
-		out.visibleCount = 0;
+	if (_config.scrollMode) {
+		// Scrollable / swipeable bar mode: no truncation dots, all live items lay out horizontally.
 		out.overflowNeeded = false;
-	} else {
-		auto baseAllW = 2.0 * capsulePad;
-		for (auto i = 0; i < n; ++i) {
-			baseAllW += baseItemW(i) + (i > 0 ? itemGap : 0.0);
-		}
-		if (baseAllW <= dockAvailW + 0.5) {
-			out.visibleCount = n;
-			out.overflowNeeded = false;
-			usedBaseW = baseAllW;
+		if (liveIndices.empty() || dockAvailW < minDockW) {
+			out.visibleCount = 0;
 		} else {
-			out.overflowNeeded = true;
-			auto usedW = 2.0 * capsulePad + compactW;
-			auto k = 0;
-			for (; k < n; ++k) {
-				const auto addW = baseItemW(k) + itemGap;
-				if (usedW + addW <= dockAvailW + 0.5) {
-					usedW += addW;
-				} else {
-					break;
+			out.visibleCount = int(liveIndices.size());
+			for (const auto idx : liveIndices) {
+				itemVisible[idx] = true;
+				if (searchQuiet) {
+					if (_config.showFolderTitles && _items[idx].isFolder) {
+						expandAllowed[idx] = true;
+					} else if (_items[idx].active) {
+						expandAllowed[idx] = true;
+					}
 				}
 			}
-			out.visibleCount = k;
-			usedBaseW = usedW;
 		}
-	}
-
-	std::vector<bool> expandAllowed(n, false);
-	if (primaryIdx >= 0 && primaryIdx < out.visibleCount) {
-		expandAllowed[primaryIdx] = true;
-	}
-	if (!_searchExpanded && _searchProg < 0.15 && out.visibleCount > 0) {
-		auto freeW = std::max<float64>(0.0, dockAvailW - usedBaseW);
-		for (const auto idx : activeOrder) {
-			if (idx == primaryIdx || idx >= out.visibleCount) {
-				continue;
+	} else {
+		auto primaryIdx = -1;
+		if (searchQuiet && !activeOrder.empty()) {
+			const auto cand = activeOrder[0];
+			if ((2.0 * capsulePad + _items[cand].expandedW) <= dockAvailW + 0.5) {
+				primaryIdx = cand;
 			}
-			const auto extraW = std::max<float64>(
-				0.0,
-				_items[idx].expandedW - compactW);
-			if (extraW <= freeW + 0.5) {
+		}
+		const auto baseItemW = [&](int idx) {
+			if (idx == primaryIdx) {
+				return _items[idx].expandedW;
+			}
+			if (searchQuiet && _config.showFolderTitles && _items[idx].isFolder) {
+				return _items[idx].expandedW;
+			}
+			return compactW;
+		};
+
+		auto usedBaseW = 2.0 * capsulePad;
+		const auto liveCount = int(liveIndices.size());
+		if (liveCount == 0 || dockAvailW < minDockW) {
+			out.visibleCount = 0;
+			out.overflowNeeded = false;
+		} else {
+			auto baseAllW = 2.0 * capsulePad;
+			for (auto li = 0; li < liveCount; ++li) {
+				baseAllW += baseItemW(liveIndices[li]) + (li > 0 ? itemGap : 0.0);
+			}
+			if (baseAllW <= dockAvailW + 0.5) {
+				out.visibleCount = liveCount;
+				out.overflowNeeded = false;
+				usedBaseW = baseAllW;
+			} else {
+				out.overflowNeeded = true;
+				auto usedW = 2.0 * capsulePad + compactW;
+				auto k = 0;
+				for (; k < liveCount; ++k) {
+					const auto addW = baseItemW(liveIndices[k]) + itemGap;
+					if (usedW + addW <= dockAvailW + 0.5) {
+						usedW += addW;
+					} else {
+						break;
+					}
+				}
+				out.visibleCount = k;
+				usedBaseW = usedW;
+			}
+		}
+
+		for (auto li = 0; li < out.visibleCount; ++li) {
+			const auto idx = liveIndices[li];
+			itemVisible[idx] = true;
+			if (searchQuiet && _config.showFolderTitles && _items[idx].isFolder) {
 				expandAllowed[idx] = true;
-				freeW -= extraW;
+			}
+		}
+		if (primaryIdx >= 0 && itemVisible[primaryIdx]) {
+			expandAllowed[primaryIdx] = true;
+		}
+		if (searchQuiet && out.visibleCount > 0) {
+			auto freeW = std::max<float64>(0.0, dockAvailW - usedBaseW);
+			for (const auto idx : activeOrder) {
+				if (idx == primaryIdx || !itemVisible[idx] || expandAllowed[idx]) {
+					continue;
+				}
+				const auto extraW = std::max<float64>(
+					0.0,
+					_items[idx].expandedW - compactW);
+				if (extraW <= freeW + 0.5) {
+					expandAllowed[idx] = true;
+					freeW -= extraW;
+				}
+			}
+		}
+		for (auto li = out.visibleCount; li < liveCount; ++li) {
+			if (_items[liveIndices[li]].active) {
+				out.anyOverflowActive = true;
+				break;
 			}
 		}
 	}
@@ -923,10 +1202,10 @@ auto CaelestiaBarWidget::computeLayout(bool updateTargets) -> Layout {
 		const auto ovGoal = out.overflowNeeded ? 1.0 : 0.0;
 		_overflowTarget = ovGoal;
 		for (auto i = 0; i < n; ++i) {
-			const auto visGoal = (i < out.visibleCount) ? 1.0 : 0.0;
+			const auto visGoal = (!_items[i].removing && itemVisible[i]) ? 1.0 : 0.0;
 			_items[i].visTarget = visGoal;
-			_items[i].activeTarget = _items[i].active ? 1.0 : 0.0;
-			_items[i].expandTarget = expandAllowed[i] ? 1.0 : 0.0;
+			_items[i].activeTarget = (!_items[i].removing && _items[i].active) ? 1.0 : 0.0;
+			_items[i].expandTarget = (!_items[i].removing && expandAllowed[i]) ? 1.0 : 0.0;
 			if (!_items[i].initialized) {
 				_items[i].visProg = visGoal;
 				_items[i].activeProg = _items[i].activeTarget;
@@ -939,15 +1218,10 @@ auto CaelestiaBarWidget::computeLayout(bool updateTargets) -> Layout {
 		}
 	}
 
-	for (auto i = out.visibleCount; i < n; ++i) {
-		if (_items[i].active) {
-			out.anyOverflowActive = true;
-			break;
-		}
-	}
-
 	out.itemRects.resize(n);
-	auto curX = dockStartX + capsulePad;
+	const auto scrollShift = _config.scrollMode ? _scrollOffset : 0.0;
+	auto curX = dockStartX + capsulePad - scrollShift;
+	auto contentCurX = capsulePad;
 	auto hasAny = false;
 	auto prevVis = 0.0;
 	for (auto i = 0; i < n; ++i) {
@@ -956,34 +1230,47 @@ auto CaelestiaBarWidget::computeLayout(bool updateTargets) -> Layout {
 			continue;
 		}
 		if (hasAny) {
-			curX += itemGap * std::min(prevVis, vis);
+			const auto gap = itemGap * std::min(prevVis, vis);
+			curX += gap;
+			contentCurX += gap;
 		}
-		const auto expandT = std::clamp<float64>(_items[i].expandProg, 0.0, 1.0);
-		const auto fullItemW = compactW + (_items[i].expandedW - compactW) * expandT;
+		const auto expandT = std::clamp<float64>(_items[i].expandProg, 0.0, expandMax);
+		const auto fullItemW = std::max<float64>(
+			compactW,
+			compactW + (_items[i].expandedW - compactW) * expandT);
 		const auto curW = fullItemW * vis;
 		out.itemRects[i] = QRectF(curX, capsulePad, curW, innerH);
 		curX += curW;
+		contentCurX += curW;
 		hasAny = true;
 		prevVis = vis;
 	}
 
-	const auto ovVis = std::clamp<float64>(_overflowProg, 0.0, 1.0);
+	const auto ovVis = _config.scrollMode
+		? 0.0
+		: std::clamp<float64>(_overflowProg, 0.0, 1.0);
 	if (ovVis > 0.005) {
 		if (hasAny) {
-			curX += itemGap * std::min(prevVis, ovVis);
+			const auto gap = itemGap * std::min(prevVis, ovVis);
+			curX += gap;
+			contentCurX += gap;
 		}
 		const auto ovW = compactW * ovVis;
 		out.overflowRect = QRectF(curX, capsulePad, ovW, innerH);
 		curX += ovW;
+		contentCurX += ovW;
 		hasAny = true;
 	}
 
 	if (hasAny) {
-		const auto rawCapW = (curX - dockStartX) + capsulePad;
+		out.contentWidth = contentCurX + capsulePad;
 		const auto capW = std::min<float64>(
 			dockAvailW,
-			std::max<float64>(0.0, rawCapW));
+			std::max<float64>(0.0, out.contentWidth));
 		out.capsuleRect = QRectF(dockStartX, 0.0, capW, searchSize);
+		if (_config.scrollMode) {
+			out.maxScroll = std::max<float64>(0.0, out.contentWidth - capW);
+		}
 	}
 	return out;
 }
@@ -997,12 +1284,19 @@ void CaelestiaBarWidget::stepSprings(crl::time now) {
 			0.05);
 	_lastTickMs = now;
 
+	const auto expressive = Caelestia::ThemeManager::Instance().expressiveMotion();
+	const auto itemStiffness = expressive ? 380.0 : 360.0;
+	const auto itemDamping = expressive ? 23.5 : 38.0;
+	const auto itemClampMax = expressive ? 1.06 : 1.0;
+
 	const auto stepSpring = [&](
 			float64 &val,
 			float64 &vel,
 			float64 goal,
 			float64 stiffness,
-			float64 damping) -> bool {
+			float64 damping,
+			float64 epsPos = 0.002,
+			float64 epsVel = 0.02) -> bool {
 		if (val == goal && vel == 0.0) {
 			return false;
 		}
@@ -1018,37 +1312,106 @@ void CaelestiaBarWidget::stepSprings(crl::time now) {
 			vel += accel * h;
 			val += vel * h;
 		}
-		if (std::abs(goal - val) < 0.002 && std::abs(vel) < 0.02) {
+		if (std::abs(goal - val) < epsPos && std::abs(vel) < epsVel) {
 			val = goal;
 			vel = 0.0;
 		}
 		return true;
 	};
 
+	stepSpring(_rightReserved, _rightReservedVel, _rightReservedTarget, 340.0, 34.0, 0.35, 1.5);
+	if (_rightReserved < 0.0) {
+		_rightReserved = 0.0;
+	}
+
 	const auto searchHoverGoal = (_hoveredSlot == -2 && !_searchExpanded) ? 1.0 : 0.0;
 	const auto searchPressGoal = (_pressedSlot == -2 && !_searchExpanded) ? 1.0 : 0.0;
-	stepSpring(_searchHoverT, _searchHoverVel, searchHoverGoal, 420.0, 32.0);
-	stepSpring(_searchPressT, _searchPressVel, searchPressGoal, 480.0, 34.0);
+	stepSpring(_searchHoverT, _searchHoverVel, searchHoverGoal, 420.0, expressive ? 28.0 : 38.0);
+	stepSpring(_searchPressT, _searchPressVel, searchPressGoal, 480.0, expressive ? 30.0 : 40.0);
 
 	for (auto &item : _items) {
-		stepSpring(item.visProg, item.visVel, item.visTarget, 340.0, 28.0);
-		item.visProg = std::clamp<float64>(item.visProg, 0.0, 1.05);
-		stepSpring(item.activeProg, item.activeVel, item.activeTarget, 320.0, 27.0);
-		item.activeProg = std::clamp<float64>(item.activeProg, 0.0, 1.05);
-		stepSpring(item.expandProg, item.expandVel, item.expandTarget, 320.0, 27.0);
-		item.expandProg = std::clamp<float64>(item.expandProg, 0.0, 1.05);
+		stepSpring(item.visProg, item.visVel, item.visTarget, itemStiffness, itemDamping);
+		item.visProg = std::clamp<float64>(item.visProg, 0.0, itemClampMax);
+		stepSpring(item.activeProg, item.activeVel, item.activeTarget, 340.0, expressive ? 25.0 : 36.0);
+		item.activeProg = std::clamp<float64>(item.activeProg, 0.0, itemClampMax);
+		stepSpring(item.expandProg, item.expandVel, item.expandTarget, itemStiffness, itemDamping);
+		item.expandProg = std::clamp<float64>(item.expandProg, 0.0, itemClampMax);
 	}
-	stepSpring(_overflowProg, _overflowVel, _overflowTarget, 340.0, 28.0);
-	_overflowProg = std::clamp<float64>(_overflowProg, 0.0, 1.05);
+	stepSpring(_overflowProg, _overflowVel, _overflowTarget, 340.0, expressive ? 26.0 : 36.0);
+	_overflowProg = std::clamp<float64>(_overflowProg, 0.0, itemClampMax);
+
+	// Garbage-collect items that finished animating out.
+	auto removedAny = false;
+	for (auto it = _items.begin(); it != _items.end();) {
+		if (it->removing && it->visProg <= 0.005 && std::abs(it->visVel) < 0.02) {
+			it = _items.erase(it);
+			removedAny = true;
+		} else {
+			++it;
+		}
+	}
+	if (removedAny) {
+		if (_hoveredSlot >= int(_items.size()) && _hoveredSlot != 100) {
+			_hoveredSlot = -1;
+		}
+		if (_pressedSlot >= int(_items.size()) && _pressedSlot != 100) {
+			_pressedSlot = -1;
+		}
+	}
+
+	// Scrollable bar physics (inertia + rubber-band spring back + smooth wheel target)
+	if (_config.scrollMode && !_dragActive) {
+		const auto preLayout = computeLayout(false);
+		const auto maxScroll = preLayout.maxScroll;
+		if (_scrollCoasting) {
+			if (anim::Disabled()) {
+				_scrollOffset = std::clamp<float64>(_scrollOffset, 0.0, maxScroll);
+				_scrollTarget = _scrollOffset;
+				_scrollVel = 0.0;
+				_scrollCoasting = false;
+			} else if (_scrollOffset < 0.0 || _scrollOffset > maxScroll) {
+				const auto bound = std::clamp<float64>(_scrollOffset, 0.0, maxScroll);
+				stepSpring(_scrollOffset, _scrollVel, bound, 380.0, 32.0, 0.35, 4.0);
+				if (_scrollOffset == bound && _scrollVel == 0.0) {
+					_scrollTarget = bound;
+					_scrollCoasting = false;
+				}
+			} else {
+				_scrollOffset += _scrollVel * dtSec;
+				_scrollVel *= std::exp(-dtSec * 6.5);
+				if (_scrollOffset < 0.0 || _scrollOffset > maxScroll) {
+					_scrollVel *= 0.45;
+				}
+				if (std::abs(_scrollVel) < 8.0
+					&& _scrollOffset >= 0.0
+					&& _scrollOffset <= maxScroll) {
+					_scrollVel = 0.0;
+					_scrollTarget = _scrollOffset;
+					_scrollCoasting = false;
+				}
+			}
+		} else {
+			_scrollTarget = std::clamp<float64>(_scrollTarget, 0.0, maxScroll);
+			stepSpring(
+				_scrollOffset,
+				_scrollVel,
+				_scrollTarget,
+				expressive ? 300.0 : 340.0,
+				expressive ? 29.0 : 37.0,
+				0.35,
+				2.0);
+		}
+	}
 
 	const auto layout = computeLayout(false);
 
 	// Gliding hover pill inside dock
 	QRectF hoverTargetRect;
 	auto hasHoverRect = false;
-	if (layout.capsuleRect.width() > 2.0) {
+	if (!_dragActive && layout.capsuleRect.width() > 2.0) {
 		if (_hoveredSlot >= 0
 			&& _hoveredSlot < int(layout.itemRects.size())
+			&& !_items[_hoveredSlot].removing
 			&& layout.itemRects[_hoveredSlot].width() > 1.0) {
 			hoverTargetRect = layout.itemRects[_hoveredSlot];
 			hasHoverRect = true;
@@ -1065,8 +1428,10 @@ void CaelestiaBarWidget::stepSprings(crl::time now) {
 			_hoverVelW = 0.0;
 			_hoverInit = true;
 		} else {
-			stepSpring(_hoverX, _hoverVelX, hoverTargetRect.x(), 380.0, 30.0);
-			stepSpring(_hoverW, _hoverVelW, hoverTargetRect.width(), 380.0, 30.0);
+			const auto hoverStiff = expressive ? 420.0 : 380.0;
+			const auto hoverDamp = expressive ? 26.0 : 36.0;
+			stepSpring(_hoverX, _hoverVelX, hoverTargetRect.x(), hoverStiff, hoverDamp);
+			stepSpring(_hoverW, _hoverVelW, hoverTargetRect.width(), hoverStiff, hoverDamp);
 		}
 		if (anim::Disabled()) {
 			_hoverOpacity = 1.0;
@@ -1095,6 +1460,16 @@ void CaelestiaBarWidget::ensureTicker() {
 		if (anim::Disabled()) {
 			return false;
 		}
+		if (_rightReserved != _rightReservedTarget || _rightReservedVel != 0.0) {
+			return true;
+		}
+		if (_config.scrollMode
+			&& !_dragActive
+			&& (_scrollCoasting
+				|| std::abs(_scrollOffset - _scrollTarget) > 0.35
+				|| std::abs(_scrollVel) > 0.5)) {
+			return true;
+		}
 		if (_searchHoverT != ((_hoveredSlot == -2 && !_searchExpanded) ? 1.0 : 0.0)
 			|| _searchHoverVel != 0.0
 			|| _searchPressT != ((_pressedSlot == -2 && !_searchExpanded) ? 1.0 : 0.0)
@@ -1105,7 +1480,8 @@ void CaelestiaBarWidget::ensureTicker() {
 			return true;
 		}
 		for (const auto &item : _items) {
-			if (item.visProg != item.visTarget
+			if (item.removing
+				|| item.visProg != item.visTarget
 				|| item.visVel != 0.0
 				|| item.activeProg != item.activeTarget
 				|| item.activeVel != 0.0
@@ -1134,7 +1510,14 @@ void CaelestiaBarWidget::ensureTicker() {
 			weak->stepSprings(now);
 			weak->update();
 			const auto keepGoing =
-				(weak->_searchHoverVel != 0.0)
+				(weak->_rightReserved != weak->_rightReservedTarget)
+				|| (weak->_rightReservedVel != 0.0)
+				|| (weak->_config.scrollMode
+					&& !weak->_dragActive
+					&& (weak->_scrollCoasting
+						|| std::abs(weak->_scrollOffset - weak->_scrollTarget) > 0.35
+						|| std::abs(weak->_scrollVel) > 0.5))
+				|| (weak->_searchHoverVel != 0.0)
 				|| (weak->_searchPressVel != 0.0)
 				|| (weak->_searchHoverT > 0.0 && weak->_searchHoverT < 1.0)
 				|| (weak->_searchPressT > 0.0 && weak->_searchPressT < 1.0)
@@ -1144,7 +1527,8 @@ void CaelestiaBarWidget::ensureTicker() {
 				|| (weak->_hoverVelW != 0.0)
 				|| (weak->_hoverOpacity > 0.0 && weak->_hoverOpacity < 1.0)
 				|| ranges::any_of(weak->_items, [](const DockItem &item) {
-					return item.visProg != item.visTarget
+					return item.removing
+						|| item.visProg != item.visTarget
 						|| item.visVel != 0.0
 						|| item.activeProg != item.activeTarget
 						|| item.activeVel != 0.0
@@ -1163,17 +1547,24 @@ void CaelestiaBarWidget::ensureTicker() {
 int CaelestiaBarWidget::hitTest(
 		const QPointF &pos,
 		const Layout &layout) const {
+	if (_barTransition < 0.5 || _opacityFactor <= 0.05) {
+		return -1;
+	}
 	if (layout.searchRect.contains(pos)) {
 		return -2;
 	}
-	if (_opacityFactor <= 0.05) {
+	if (!layout.capsuleRect.contains(pos)) {
 		return -1;
 	}
-	if (layout.overflowRect.width() > 4.0 && layout.overflowRect.contains(pos)) {
+	if (!_config.scrollMode
+		&& layout.overflowRect.width() > 4.0
+		&& layout.overflowRect.contains(pos)) {
 		return 100;
 	}
 	for (auto i = 0; i < int(layout.itemRects.size()); ++i) {
-		if (_items[i].visProg > 0.5 && layout.itemRects[i].contains(pos)) {
+		if (!_items[i].removing
+			&& _items[i].visProg > 0.5
+			&& layout.itemRects[i].contains(pos)) {
 			return i;
 		}
 	}
@@ -1186,10 +1577,67 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 	}
 	const auto &theme = Caelestia::ThemeManager::Instance();
 	const auto layout = computeLayout(false);
+	const auto now = crl::now();
 
 	auto p = QPainter(this);
 	PainterHighQualityEnabler hq(p);
-	p.setOpacity(_opacityFactor);
+
+	// 0. Crossfade standard Telegram search pill during Caelestia Bar enable/disable transition.
+	if (_barTransition < 0.995) {
+		const auto stdAlpha = std::clamp<float64>(1.0 - _barTransition, 0.0, 1.0);
+		if (stdAlpha > 0.005) {
+			p.save();
+			const auto fullRect = QRectF(0.0, 0.0, float64(width()), float64(height()));
+			const auto center = fullRect.center();
+			const auto stdScale = 0.94 + 0.06 * stdAlpha;
+			const auto stdSlideY = -style::ConvertScaleExact(3.5) * _barTransition;
+			p.translate(center.x(), center.y() + stdSlideY);
+			p.scale(stdScale, stdScale);
+			p.translate(-center.x(), -center.y());
+			p.setOpacity(_opacityFactor * stdAlpha);
+
+			const auto radius = fullRect.height() / 2.0;
+			p.setPen(Qt::NoPen);
+			p.setBrush(theme.surfaceContainerHighColor());
+			p.drawRoundedRect(fullRect, radius, radius);
+
+			const auto &fieldSt = st::dialogsFilter;
+			const auto textMargins = fieldSt.textMargins + fieldSt.placeholderMargins;
+			const auto textRect = fullRect.marginsRemoved(QMarginsF(
+				textMargins.left(),
+				textMargins.top(),
+				textMargins.right(),
+				textMargins.bottom()));
+			if (textRect.width() > 4.0) {
+				p.setFont(fieldSt.placeholderFont);
+				p.setPen(st::windowSubTextFg->c);
+				const auto placeholder = fieldSt.placeholderFont->elided(
+					tr::lng_dlg_filter(tr::now),
+					int(textRect.width()));
+				p.drawText(
+					QRectF(textRect.left(), fullRect.top(), textRect.width(), fullRect.height()),
+					Qt::AlignLeft | Qt::AlignVCenter,
+					placeholder);
+			}
+			p.restore();
+		}
+	}
+
+	const auto barAlpha = _opacityFactor * _barTransition;
+	if (barAlpha <= 0.005) {
+		return;
+	}
+
+	p.save();
+	if (_barTransition < 0.999) {
+		const auto fullCenter = QPointF(width() / 2.0, height() / 2.0);
+		const auto barScale = 0.92 + 0.08 * _barTransition;
+		const auto barSlideY = style::ConvertScaleExact(3.5) * (1.0 - _barTransition);
+		p.translate(fullCenter.x(), fullCenter.y() + barSlideY);
+		p.scale(barScale, barScale);
+		p.translate(-fullCenter.x(), -fullCenter.y());
+	}
+	p.setOpacity(barAlpha);
 
 	// 1. Morphing Action Dock Capsule (stays visible beside expanded search!)
 	const auto capsulePad = float64(style::ConvertScale(3));
@@ -1200,13 +1648,14 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 		: 1.0;
 	if (dockAlpha > 0.005 && layout.capsuleRect.width() > 2.0) {
 		p.save();
-		p.setOpacity(_opacityFactor * dockAlpha);
+		p.setOpacity(barAlpha * dockAlpha);
 
 		const auto capRadius = layout.capsuleRect.height() / 2.0;
 		QPainterPath capPath;
 		capPath.addRoundedRect(layout.capsuleRect, capRadius, capRadius);
+		const auto capBg = theme.surfaceContainerHighColor();
 		p.setPen(Qt::NoPen);
-		p.setBrush(theme.surfaceContainerHighColor());
+		p.setBrush(capBg);
 		p.drawPath(capPath);
 
 		p.save();
@@ -1231,11 +1680,16 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 		const auto font = labelFont();
 		p.setFont(font);
 		const auto metrics = QFontMetricsF(font);
+		const auto folderIconVisualW = float64(style::ConvertScale(26));
 		for (auto i = 0; i < int(_items.size()); ++i) {
 			const auto &item = _items[i];
 			const auto vis = std::clamp<float64>(item.visProg, 0.0, 1.0);
 			const auto &rect = layout.itemRects[i];
 			if (vis <= 0.01 || rect.width() <= 1.0) {
+				continue;
+			}
+			if (rect.right() < layout.capsuleRect.left() - 2.0
+				|| rect.left() > layout.capsuleRect.right() + 2.0) {
 				continue;
 			}
 			p.save();
@@ -1244,7 +1698,7 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 			p.translate(itemCenter);
 			p.scale(itemScale, itemScale);
 			p.translate(-itemCenter);
-			p.setOpacity(_opacityFactor * dockAlpha * vis);
+			p.setOpacity(barAlpha * dockAlpha * vis);
 
 			const auto activeT = std::clamp<float64>(item.activeProg, 0.0, 1.0);
 			const auto expandT = std::clamp<float64>(item.expandProg, 0.0, 1.0);
@@ -1256,7 +1710,7 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 				p.drawRoundedRect(rect, innerR, innerR);
 			}
 
-			const auto restIconColor = (_hoveredSlot == i)
+			const auto restIconColor = (_hoveredSlot == i && !_dragActive)
 				? st::windowFg->c
 				: st::windowSubTextFg->c;
 			const auto fgColor = anim::color(
@@ -1264,9 +1718,19 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 				theme.onPrimaryContainerColor(),
 				activeT);
 
-			if (item.icon) {
-				const auto iconW = float64(item.icon->width());
-				const auto iconH = float64(item.icon->height());
+			const auto *paintIcon = (item.active && item.activeIcon)
+				? item.activeIcon
+				: item.icon;
+			if (paintIcon) {
+				const auto rawW = float64(paintIcon->width());
+				const auto rawH = float64(paintIcon->height());
+				const auto iconScale = item.isFolder
+					? std::min<float64>(
+						1.0,
+						folderIconVisualW / std::max<float64>(1.0, std::max(rawW, rawH)))
+					: 1.0;
+				const auto iconW = rawW * iconScale;
+				const auto iconH = rawH * iconScale;
 				const auto compactIconX = rect.x()
 					+ std::max<float64>(0.0, (rect.width() - iconW) / 2.0);
 				const auto expandedIconX = rect.x() + float64(style::ConvertScale(6));
@@ -1274,12 +1738,21 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 					+ (expandedIconX - compactIconX) * expandT;
 				const auto iconY = rect.y()
 					+ (rect.height() - iconH) / 2.0;
-				item.icon->paint(
-					p,
-					int(base::SafeRound(iconX)),
-					int(base::SafeRound(iconY)),
-					width(),
-					fgColor);
+
+				if (iconScale < 0.999) {
+					p.save();
+					p.translate(iconX, iconY);
+					p.scale(iconScale, iconScale);
+					paintIcon->paint(p, 0, 0, paintIcon->width(), fgColor);
+					p.restore();
+				} else {
+					paintIcon->paint(
+						p,
+						int(base::SafeRound(iconX)),
+						int(base::SafeRound(iconY)),
+						width(),
+						fgColor);
+				}
 
 				if (expandT > 0.05) {
 					const auto textLeft = iconX + iconW + float64(style::ConvertScale(3));
@@ -1287,16 +1760,29 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 					const auto textW = textRight - textLeft;
 					if (textW > 4.0) {
 						p.save();
-						p.setOpacity(_opacityFactor * dockAlpha * vis * expandT);
+						p.setOpacity(barAlpha * dockAlpha * vis * expandT);
 						p.setPen(fgColor);
-						const auto elided = metrics.elidedText(
-							item.label,
-							Qt::ElideRight,
-							textW);
-						p.drawText(
-							QRectF(textLeft, rect.y(), textW, rect.height()),
-							Qt::AlignLeft | Qt::AlignVCenter,
-							elided);
+						if (item.isFolder && !item.richLabel.isEmpty()) {
+							const auto textY = int(base::SafeRound(
+								rect.y() + (rect.height() - st::semiboldTextStyle.font->height) / 2.0));
+							item.richLabel.draw(p, Ui::Text::PaintContext{
+								.position = QPoint(int(base::SafeRound(textLeft)), textY),
+								.outerWidth = width(),
+								.availableWidth = std::max(1, int(std::ceil(textW))),
+								.now = now,
+								.elisionLines = 1,
+							});
+						} else {
+							p.setFont(font);
+							const auto elided = metrics.elidedText(
+								item.label,
+								Qt::ElideRight,
+								textW);
+							p.drawText(
+								QRectF(textLeft, rect.y(), textW, rect.height()),
+								Qt::AlignLeft | Qt::AlignVCenter,
+								elided);
+						}
 						p.restore();
 					}
 				}
@@ -1304,8 +1790,59 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 			p.restore();
 		}
 
-		// Animated overflow "⋯" button
-		const auto ovVis = std::clamp<float64>(_overflowProg, 0.0, 1.0);
+		// Soft left/right edge fade masks when scrollable bar is scrolled.
+		if (_config.scrollMode && layout.maxScroll > 0.5) {
+			const auto fadeW = std::min<float64>(
+				layout.capsuleRect.width() * 0.24,
+				style::ConvertScaleExact(24.0));
+			const auto leftAlpha = std::clamp<float64>(
+				_scrollOffset / style::ConvertScaleExact(14.0),
+				0.0,
+				1.0);
+			const auto rightAlpha = std::clamp<float64>(
+				(layout.maxScroll - _scrollOffset) / style::ConvertScaleExact(14.0),
+				0.0,
+				1.0);
+			if (leftAlpha > 0.01 && fadeW > 1.0) {
+				auto solid = capBg;
+				solid.setAlphaF(leftAlpha);
+				auto clear = capBg;
+				clear.setAlphaF(0.0);
+				const auto fadeRect = QRectF(
+					layout.capsuleRect.left(),
+					layout.capsuleRect.top(),
+					fadeW,
+					layout.capsuleRect.height());
+				QLinearGradient grad(fadeRect.left(), 0.0, fadeRect.right(), 0.0);
+				grad.setColorAt(0.0, solid);
+				grad.setColorAt(1.0, clear);
+				p.setPen(Qt::NoPen);
+				p.setBrush(grad);
+				p.drawRect(fadeRect);
+			}
+			if (rightAlpha > 0.01 && fadeW > 1.0) {
+				auto solid = capBg;
+				solid.setAlphaF(rightAlpha);
+				auto clear = capBg;
+				clear.setAlphaF(0.0);
+				const auto fadeRect = QRectF(
+					layout.capsuleRect.right() - fadeW,
+					layout.capsuleRect.top(),
+					fadeW,
+					layout.capsuleRect.height());
+				QLinearGradient grad(fadeRect.left(), 0.0, fadeRect.right(), 0.0);
+				grad.setColorAt(0.0, clear);
+				grad.setColorAt(1.0, solid);
+				p.setPen(Qt::NoPen);
+				p.setBrush(grad);
+				p.drawRect(fadeRect);
+			}
+		}
+
+		// Animated overflow "⋯" button (compact mode only)
+		const auto ovVis = _config.scrollMode
+			? 0.0
+			: std::clamp<float64>(_overflowProg, 0.0, 1.0);
 		if (ovVis > 0.01 && layout.overflowRect.width() > 2.0) {
 			p.save();
 			const auto &ovRect = layout.overflowRect;
@@ -1314,7 +1851,7 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 			p.translate(ovCenter);
 			p.scale(ovScale, ovScale);
 			p.translate(-ovCenter);
-			p.setOpacity(_opacityFactor * dockAlpha * ovVis);
+			p.setOpacity(barAlpha * dockAlpha * ovVis);
 
 			const auto dotColor = layout.anyOverflowActive
 				? theme.primaryColor()
@@ -1349,7 +1886,7 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 	// 2. Expandable M3E Search Magnifier Pill (morphs into primaryContainer on expand)
 	{
 		p.save();
-		p.setOpacity(_opacityFactor);
+		p.setOpacity(barAlpha);
 		const auto searchSize = layout.searchRect.height();
 		const auto fullRadius = searchSize / 2.0;
 		const auto hoverRadius = std::min<float64>(
@@ -1414,17 +1951,98 @@ void CaelestiaBarWidget::paintEvent(QPaintEvent *e) {
 
 		p.restore();
 	}
+	p.restore(); // bar transition transform
 }
 
 void CaelestiaBarWidget::resizeEvent(QResizeEvent *e) {
 	RpWidget::resizeEvent(e);
-	computeLayout(true);
+	const auto layout = computeLayout(true);
+	if (_config.scrollMode) {
+		_scrollTarget = std::clamp<float64>(_scrollTarget, 0.0, layout.maxScroll);
+		_scrollOffset = std::clamp<float64>(_scrollOffset, 0.0, layout.maxScroll);
+	}
 	ensureTicker();
 }
 
-void CaelestiaBarWidget::mouseMoveEvent(QMouseEvent *e) {
+void CaelestiaBarWidget::wheelEvent(QWheelEvent *e) {
+	if (!_config.scrollMode || _barTransition < 0.5) {
+		RpWidget::wheelEvent(e);
+		return;
+	}
 	const auto layout = computeLayout(false);
-	const auto slot = hitTest(e->position(), layout);
+	if (layout.maxScroll <= 0.5 || !layout.capsuleRect.contains(e->position())) {
+		RpWidget::wheelEvent(e);
+		return;
+	}
+	const auto pixelDelta = e->pixelDelta();
+	const auto angleDelta = e->angleDelta();
+	auto step = 0.0;
+	if (!pixelDelta.isNull()) {
+		step = (std::abs(pixelDelta.x()) >= std::abs(pixelDelta.y()))
+			? -float64(pixelDelta.x())
+			: -float64(pixelDelta.y());
+	} else if (!angleDelta.isNull()) {
+		const auto dominant = (std::abs(angleDelta.x()) >= std::abs(angleDelta.y()))
+			? float64(angleDelta.x())
+			: float64(angleDelta.y());
+		step = -(dominant / 120.0) * float64(style::ConvertScale(54));
+	}
+	if (std::abs(step) > 0.1) {
+		_scrollCoasting = false;
+		_scrollTarget = std::clamp<float64>(
+			_scrollTarget + step,
+			0.0,
+			layout.maxScroll);
+		if (anim::Disabled()) {
+			_scrollOffset = _scrollTarget;
+			_scrollVel = 0.0;
+		}
+		Ui::Tooltip::Hide();
+		ensureTicker();
+		update();
+		e->accept();
+		return;
+	}
+	RpWidget::wheelEvent(e);
+}
+
+void CaelestiaBarWidget::mouseMoveEvent(QMouseEvent *e) {
+	const auto pos = e->position();
+	const auto layout = computeLayout(false);
+	if (_dragPossible && _config.scrollMode) {
+		const auto threshold = float64(style::ConvertScale(5));
+		if (!_dragActive && std::abs(pos.x() - _dragStartX) >= threshold) {
+			_dragActive = true;
+			_pressedSlot = -1;
+			_hoveredSlot = -1;
+			_scrollCoasting = false;
+			_scrollVel = 0.0;
+			Ui::Tooltip::Hide();
+		}
+		if (_dragActive) {
+			const auto now = crl::now();
+			const auto dx = pos.x() - _dragLastX;
+			const auto dt = std::max<float64>(0.004, float64(now - _dragLastMs) / 1000.0);
+			_dragLastX = pos.x();
+			_dragLastMs = now;
+			const auto instVel = dx / dt;
+			_dragVelocity = _dragVelocity * 0.55 + instVel * 0.45;
+
+			auto nextScroll = _scrollOffset - dx;
+			if (nextScroll < 0.0) {
+				nextScroll = _scrollOffset - dx * 0.32;
+			} else if (nextScroll > layout.maxScroll) {
+				nextScroll = _scrollOffset - dx * 0.32;
+			}
+			_scrollOffset = nextScroll;
+			_scrollTarget = std::clamp<float64>(nextScroll, 0.0, layout.maxScroll);
+			setCursor(Qt::ClosedHandCursor);
+			update();
+			return;
+		}
+	}
+
+	const auto slot = hitTest(pos, layout);
 	if (_hoveredSlot != slot) {
 		_hoveredSlot = slot;
 		setCursor((slot != -1) ? style::cur_pointer : style::cur_default);
@@ -1439,12 +2057,26 @@ void CaelestiaBarWidget::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void CaelestiaBarWidget::mousePressEvent(QMouseEvent *e) {
-	if (e->button() != Qt::LeftButton) {
+	if (e->button() != Qt::LeftButton || _barTransition < 0.5) {
 		return;
 	}
+	const auto pos = e->position();
 	const auto layout = computeLayout(false);
-	const auto slot = hitTest(e->position(), layout);
+	const auto slot = hitTest(pos, layout);
 	_pressedSlot = slot;
+	_dragPossible = _config.scrollMode
+		&& layout.maxScroll > 0.5
+		&& layout.capsuleRect.contains(pos);
+	_dragActive = false;
+	if (_dragPossible) {
+		_dragStartX = pos.x();
+		_dragLastX = pos.x();
+		_dragVelocity = 0.0;
+		_dragLastMs = crl::now();
+		_scrollCoasting = false;
+		_scrollVel = 0.0;
+		_scrollTarget = _scrollOffset;
+	}
 	Ui::Tooltip::Hide();
 	ensureTicker();
 	update();
@@ -1454,7 +2086,23 @@ void CaelestiaBarWidget::mouseReleaseEvent(QMouseEvent *e) {
 	if (e->button() != Qt::LeftButton) {
 		return;
 	}
+	const auto wasDragging = _dragActive;
+	_dragPossible = false;
+	_dragActive = false;
+
 	const auto layout = computeLayout(false);
+	if (wasDragging) {
+		_pressedSlot = -1;
+		_scrollVel = std::clamp<float64>(-_dragVelocity, -1800.0, 1800.0);
+		_scrollCoasting = true;
+		const auto slot = hitTest(e->position(), layout);
+		_hoveredSlot = slot;
+		setCursor((slot != -1) ? style::cur_pointer : style::cur_default);
+		ensureTicker();
+		update();
+		return;
+	}
+
 	const auto slot = hitTest(e->position(), layout);
 	const auto pressed = _pressedSlot;
 	_pressedSlot = -1;
@@ -1470,8 +2118,11 @@ void CaelestiaBarWidget::mouseReleaseEvent(QMouseEvent *e) {
 		}
 	} else if (slot == 100) {
 		showOverflowMenu(layout);
-	} else if (slot >= 0 && slot < int(_items.size())) {
+	} else if (slot >= 0 && slot < int(_items.size()) && !_items[slot].removing) {
 		_items[slot].lastActivatedSeq = ++_activationSeq;
+		if (_config.scrollMode) {
+			scrollItemIntoView(slot);
+		}
 		if (_callbacks.executeAction) {
 			_callbacks.executeAction(_items[slot].id);
 		}
@@ -1480,6 +2131,9 @@ void CaelestiaBarWidget::mouseReleaseEvent(QMouseEvent *e) {
 
 void CaelestiaBarWidget::leaveEventHook(QEvent *e) {
 	RpWidget::leaveEventHook(e);
+	if (_dragActive) {
+		return;
+	}
 	if (_hoveredSlot != -1 || _pressedSlot != -1) {
 		_hoveredSlot = -1;
 		_pressedSlot = -1;
@@ -1490,14 +2144,20 @@ void CaelestiaBarWidget::leaveEventHook(QEvent *e) {
 }
 
 void CaelestiaBarWidget::showOverflowMenu(const Layout &layout) {
-	if (layout.visibleCount >= int(_items.size())) {
+	std::vector<int> liveIndices;
+	for (auto i = 0; i < int(_items.size()); ++i) {
+		if (!_items[i].removing) {
+			liveIndices.push_back(i);
+		}
+	}
+	if (layout.visibleCount >= int(liveIndices.size())) {
 		return;
 	}
 	_overflowMenu = base::make_unique_q<Ui::PopupMenu>(
 		this,
 		st::popupMenuWithIcons);
-	for (auto i = layout.visibleCount; i < int(_items.size()); ++i) {
-		const auto &item = _items[i];
+	for (auto li = layout.visibleCount; li < int(liveIndices.size()); ++li) {
+		const auto &item = _items[liveIndices[li]];
 		const auto id = item.id;
 		Menu::AddCheckedAction(
 			_overflowMenu.get(),
@@ -1507,7 +2167,7 @@ void CaelestiaBarWidget::showOverflowMenu(const Layout &layout) {
 					_callbacks.executeAction(id);
 				}
 			}),
-			item.icon,
+			item.menuIcon ? item.menuIcon : item.icon,
 			item.active);
 	}
 	const auto anchor = QPoint(
@@ -1524,7 +2184,9 @@ QString CaelestiaBarWidget::tooltipText() const {
 		return tr::lng_dlg_filter(tr::now);
 	} else if (_hoveredSlot == 100) {
 		return u"Ещё..."_q;
-	} else if (_hoveredSlot >= 0 && _hoveredSlot < int(_items.size())) {
+	} else if (_hoveredSlot >= 0
+		&& _hoveredSlot < int(_items.size())
+		&& !_items[_hoveredSlot].removing) {
 		return _items[_hoveredSlot].tooltip;
 	}
 	return QString();
@@ -1557,6 +2219,11 @@ struct WidgetCaelestiaState {
 	int barH = 0;
 	int filterTop = 0;
 	bool barShown = false;
+	float64 barVisProg = 1.0;
+	float64 barVisStart = 1.0;
+	float64 barVisTarget = 1.0;
+	bool barVisInitialized = false;
+	Ui::Animations::Basic barVisAnim;
 	NarrowMorphState narrowMorph;
 };
 
@@ -1694,8 +2361,7 @@ Widget::Widget(
 , _chatsFilterForTopBarSuggestion(controller->activeChatsFilterCurrent())
 , _scroll(this)
 , _scrollToTop(_scroll, st::dialogsToUp)
-, _stories((_layout != Layout::Child
-		&& !Caelestia::Bool(u"hide_stories"_q))
+, _stories((_layout != Layout::Child)
 	? std::make_unique<Stories::List>(
 		this,
 		st::dialogsStoriesList,
@@ -1793,7 +2459,12 @@ Widget::Widget(
 	_inner->mustScrollTo(
 	) | rpl::on_next([=](const Ui::ScrollToRequest &data) {
 		if (_scroll) {
-			_scroll->scrollToY(data.ymin, data.ymax);
+			if (_animateNextScrollTo) {
+				animateScrollToY(data.ymin, data.ymax);
+			} else {
+				_scrollToAnimation.stop();
+				_scroll->scrollToY(data.ymin, data.ymax);
+			}
 		}
 	}, lifetime());
 	_inner->dialogMoved(
@@ -2290,7 +2961,19 @@ Widget::Widget(
 						session().data().folder(Data::Folder::kId));
 				}
 			} else if (id == u"saved"_q) {
-				this->controller()->showPeerHistory(session().user());
+				const auto &theme = Caelestia::ThemeManager::Instance();
+				const auto savedOpen = !theme.caelestiaSettingsOpen()
+					&& !theme.telegramSettingsOpen()
+					&& (this->controller()->activeChatCurrent().peer() == session().user());
+				if (savedOpen) {
+					this->controller()->clearSectionStack();
+				} else {
+					this->controller()->showPeerHistory(session().user());
+				}
+				if (const auto it = sWidgetStates().find(this);
+					it != sWidgetStates().end() && it->second.bar) {
+					it->second.bar->syncActiveStates();
+				}
 			} else if (id == u"unread"_q) {
 				_inner->setUnreadOnly(!_inner->unreadOnly());
 				if (const auto it = sWidgetStates().find(this);
@@ -2368,16 +3051,111 @@ Widget::Widget(
 			}
 			return false;
 		};
-		const auto folderTitleLookup = [=](FilterId fid) -> QString {
+		const auto folderInfoLookup = [=](FilterId fid) -> CaelestiaBarFolderInfo {
 			for (const auto &filter : session().data().chatsFilters().list()) {
 				if (filter.id() == fid) {
-					auto title = filter.title().text.text.trimmed();
-					return title.isEmpty()
+					CaelestiaBarFolderInfo info;
+					info.found = true;
+					info.title = filter.title();
+					auto plain = info.title.text.text.trimmed();
+					info.plainTitle = plain.isEmpty()
 						? (u"Папка "_q + QString::number(fid))
-						: title;
+						: plain;
+					if (info.title.text.text.trimmed().isEmpty()) {
+						info.title.text = TextWithEntities{ info.plainTitle };
+					}
+					const auto &icons = Ui::LookupFilterIcon(
+						Ui::ComputeFilterIcon(filter));
+					info.normalIcon = icons.normal;
+					info.activeIcon = icons.active;
+					info.menuIcon = icons.tabs;
+					return info;
 				}
 			}
-			return QString();
+			return CaelestiaBarFolderInfo{};
+		};
+		const auto restoreStandardSearchAppearance = [=] {
+			_search->setAttribute(Qt::WA_TransparentForMouseEvents, false);
+			if (const auto edit = _search->rawTextEdit()) {
+				auto pal = edit->palette();
+				if (pal.color(QPalette::Text) != _search->st().textFg->c) {
+					pal.setColor(QPalette::Text, _search->st().textFg->c);
+					edit->setPalette(pal);
+				}
+			}
+			_jumpToDate->entity()->setIconColorOverride(std::nullopt);
+			_chooseFromUser->entity()->setIconColorOverride(std::nullopt);
+		};
+		const auto startBarVisAnim = [=](bool wantEnabled) {
+			const auto it = sWidgetStates().find(this);
+			if (it == sWidgetStates().end() || !it->second.bar) {
+				return;
+			}
+			auto &st = it->second;
+			const auto goal = wantEnabled ? 1.0 : 0.0;
+			if (!st.barVisInitialized) {
+				st.barVisInitialized = true;
+				st.barVisProg = goal;
+				st.barVisStart = goal;
+				st.barVisTarget = goal;
+				st.bar->setBarTransition(goal);
+				if (!wantEnabled) {
+					restoreStandardSearchAppearance();
+				}
+				return;
+			}
+			if (st.barVisTarget == goal && !st.barVisAnim.animating()) {
+				return;
+			}
+			if (anim::Disabled() || !isVisible()) {
+				st.barVisAnim.stop();
+				st.barVisProg = goal;
+				st.barVisStart = goal;
+				st.barVisTarget = goal;
+				st.bar->setBarTransition(goal);
+				if (!wantEnabled) {
+					restoreStandardSearchAppearance();
+				}
+				updateControlsGeometry();
+				updateTopBarActionsPosition();
+				update();
+				return;
+			}
+			st.barVisStart = st.barVisProg;
+			st.barVisTarget = goal;
+			const auto expressive = Caelestia::ThemeManager::Instance().expressiveMotion();
+			const auto weakThis = QPointer<Widget>(this);
+			st.barVisAnim.init([weakThis, expressive, restoreStandardSearchAppearance](crl::time now) {
+				if (!weakThis) {
+					return false;
+				}
+				const auto it = sWidgetStates().find(weakThis.data());
+				if (it == sWidgetStates().end() || !it->second.bar) {
+					return false;
+				}
+				auto &st = it->second;
+				const auto dt = std::clamp<float64>(
+					float64(std::max<crl::time>(0, now - st.barVisAnim.started()))
+						/ float64(kBarToggleDurationMs),
+					0.0,
+					1.0);
+				const auto delta = st.barVisTarget - st.barVisStart;
+				const auto val = (dt >= 1.0)
+					? st.barVisTarget
+					: (st.barVisStart + (expressive
+						? anim::expressiveSpatial(delta, dt)
+						: anim::easeOutCubic(delta, dt)));
+				st.barVisProg = std::clamp<float64>(val, 0.0, 1.0);
+				st.bar->setBarTransition(st.barVisProg);
+				if (dt >= 1.0 && st.barVisTarget <= 0.001) {
+					restoreStandardSearchAppearance();
+				}
+				weakThis->updateControlsGeometry();
+				weakThis->updateTopBarActionsPosition();
+				weakThis->update();
+				return (dt < 1.0);
+			});
+			st.barVisAnim.start();
 		};
 		const auto syncSearchGeom = [=] {
 			const auto it = sWidgetStates().find(this);
@@ -2386,6 +3164,15 @@ Widget::Widget(
 			}
 			const auto &st = it->second;
 			if (!st.barShown || !st.bar) {
+				return;
+			}
+			if (st.barVisProg < 0.995 && !st.bar->searchExpanded()) {
+				_search->setGeometryToLeft(
+					st.barLeft,
+					st.filterTop,
+					0,
+					_search->height());
+				_search->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 				return;
 			}
 			const auto searchProg = st.bar->searchProgress();
@@ -2448,11 +3235,12 @@ Widget::Widget(
 			if (!st.barShown) {
 				return;
 			}
-			const auto wantExpanded = _searchHasFocus
-				|| _searchSuggestionsLocked
-				|| !_searchState.query.isEmpty()
-				|| !currentSearchQuery().isEmpty()
-				|| _searchState.inChat;
+			const auto wantExpanded = st.bar->barEnabled()
+				&& (_searchHasFocus
+					|| _searchSuggestionsLocked
+					|| !_searchState.query.isEmpty()
+					|| !currentSearchQuery().isEmpty()
+					|| _searchState.inChat);
 			st.bar->setRightReserved(computeRightReserved());
 			st.bar->setSearchExpanded(wantExpanded);
 			syncSearchGeom();
@@ -2463,6 +3251,7 @@ Widget::Widget(
 		const auto bar = Ui::CreateChild<CaelestiaBarWidget>(
 			_searchControls.data(),
 			CaelestiaBarWidget::Callbacks{
+				.session = &session(),
 				.focusSearch = [=] {
 					_search->setFocus();
 					syncBarExpansion();
@@ -2470,10 +3259,19 @@ Widget::Widget(
 				.onSearchAnimStep = syncSearchGeom,
 				.executeAction = executeBarAction,
 				.isItemActive = isBarItemActive,
-				.folderTitleLookup = folderTitleLookup,
-				.onConfigChanged = [=] {
+				.folderInfoLookup = folderInfoLookup,
+				.onConfigChanged = [=](bool enabledChanged) {
+					if (const auto it = sWidgetStates().find(this);
+						it != sWidgetStates().end() && it->second.bar) {
+						if (enabledChanged) {
+							if (!it->second.bar->barEnabled()) {
+								it->second.bar->setSearchExpanded(false);
+							}
+							startBarVisAnim(it->second.bar->barEnabled());
+						}
+					}
 					refreshTopBars();
-					updateControlsVisibility(true);
+					updateControlsVisibility(false);
 					updateControlsGeometry();
 					updateTopBarActionsPosition();
 					update();
@@ -2481,6 +3279,7 @@ Widget::Widget(
 			});
 		bar->stackUnder(_search.data());
 		cstate.bar = bar;
+		startBarVisAnim(bar->barEnabled());
 
 		base::install_event_filter(_search.data(), [=](not_null<QEvent*> e) {
 			if (e->type() != QEvent::Paint) {
@@ -2490,12 +3289,13 @@ Widget::Widget(
 			if (it == sWidgetStates().end()
 				|| !it->second.barShown
 				|| !it->second.bar
-				|| !it->second.bar->barEnabled()) {
+				|| it->second.barVisProg <= 0.005) {
 				return base::EventFilterResult::Continue;
 			}
 			const auto prog = it->second.bar->searchProgress();
-			if (_search->empty() && prog > 0.15) {
-				const auto phAlpha = std::clamp<float64>((prog - 0.15) / 0.85, 0.0, 1.0);
+			if (_search->empty() && prog > 0.15 && it->second.barVisProg > 0.5) {
+				const auto phAlpha = std::clamp<float64>((prog - 0.15) / 0.85, 0.0, 1.0)
+					* it->second.barVisProg;
 				const auto &fieldSt = _search->st();
 				const auto margins = fieldSt.textMargins + fieldSt.placeholderMargins;
 				const auto rect = _search->rect().marginsRemoved(margins);
@@ -2523,7 +3323,7 @@ Widget::Widget(
 			if (it != sWidgetStates().end()
 				&& it->second.barShown
 				&& it->second.bar
-				&& it->second.bar->barEnabled()) {
+				&& it->second.barVisProg > 0.005) {
 				const auto prog = it->second.bar->searchProgress();
 				if (prog < 0.45) {
 					return base::EventFilterResult::Cancel;
@@ -2531,7 +3331,8 @@ Widget::Widget(
 				if (_cancelSearch->toggled()) {
 					auto p = QPainter(_cancelSearch.data());
 					PainterHighQualityEnabler hq(p);
-					const auto alpha = std::clamp<float64>((prog - 0.45) / 0.55, 0.0, 1.0);
+					const auto alpha = std::clamp<float64>((prog - 0.45) / 0.55, 0.0, 1.0)
+						* it->second.barVisProg;
 					auto col = _cancelSearch->isOver()
 						? st::windowFg->c
 						: st::windowSubTextFg->c;
@@ -2551,9 +3352,20 @@ Widget::Widget(
 		) | rpl::on_next([=] {
 			if (const auto it = sWidgetStates().find(this);
 				it != sWidgetStates().end() && it->second.bar) {
-				it->second.bar->refreshItems();
+				it->second.bar->refreshItems(true);
 				updateControlsGeometry();
 			}
+		}, bar->lifetime());
+
+		Caelestia::Config::Instance().boolChanges(
+			u"hide_stories"_q
+		) | rpl::skip(1) | rpl::on_next([=] {
+			updateStoriesVisibility(anim::type::normal);
+			if (const auto it = sWidgetStates().find(this);
+				it != sWidgetStates().end() && it->second.syncBarExpansion) {
+				it->second.syncBarExpansion();
+			}
+			updateControlsGeometry();
 		}, bar->lifetime());
 
 		rpl::merge(
@@ -4792,6 +5604,59 @@ void Widget::scrollToDefault(bool verytop) {
 		anim::sineInOut);
 }
 
+void Widget::animateScrollToY(int ymin, int ymax) {
+	if (!_scroll) {
+		return;
+	}
+	const auto curTop = _scroll->scrollTop();
+	const auto viewH = _scroll->height();
+	auto scrollTo = curTop;
+	if (ymax < 0) {
+		scrollTo = ymin;
+	} else if (ymin < curTop) {
+		scrollTo = ymin;
+	} else if (ymax > curTop + viewH) {
+		scrollTo = ymax - viewH;
+	}
+	scrollTo = std::clamp(scrollTo, 0, _scroll->scrollTopMax());
+	if (scrollTo == curTop) {
+		return;
+	}
+	if (anim::Disabled()) {
+		_scrollToAnimation.stop();
+		_scroll->scrollToY(scrollTo);
+		return;
+	}
+	_scrollToAnimation.stop();
+	auto startTop = curTop;
+	const auto maxAnimatedDelta = std::max(viewH * 6, 1);
+	if (std::abs(scrollTo - startTop) > maxAnimatedDelta) {
+		startTop = scrollTo + ((startTop > scrollTo) ? maxAnimatedDelta : -maxAnimatedDelta);
+		_scroll->scrollToY(startTop);
+	}
+	const auto scroll = [=] {
+		const auto animated
+			= int(base::SafeRound(_scrollToAnimation.value(scrollTo)));
+		const auto animatedDelta = animated - scrollTo;
+		const auto realDelta = _scroll->scrollTop() - scrollTo;
+		if (base::OppositeSigns(realDelta, animatedDelta)) {
+			_scrollToAnimation.stop();
+		} else if (std::abs(realDelta) > std::abs(animatedDelta)) {
+			_scroll->scrollToY(animated);
+		}
+		if (!_scrollToAnimation.animating()) {
+			updateScrollUpVisibility();
+		}
+	};
+	_scrollAnimationTo = scrollTo;
+	_scrollToAnimation.start(
+		scroll,
+		startTop,
+		scrollTo,
+		st::slideDuration,
+		anim::sineInOut);
+}
+
 QPixmap Widget::grabNonNarrowScrollFrame() {
 	auto scrollGeometry = _scroll->geometry();
 	const auto top = _searchControls->y() + _searchControls->height();
@@ -4888,10 +5753,12 @@ void Widget::updateStoriesVisibility(anim::type animated) {
 		return;
 	}
 	const auto widthAnimation = !_widthAnimationCache.isNull();
+	const auto hideStoriesSetting = Caelestia::Bool(u"hide_stories"_q);
 	const auto hiddenAnimated = searchHidesTopBarContent()
 		|| (_openedFolder
 			&& _subsectionTopBar
-			&& _subsectionTopBar->searchMode());
+			&& _subsectionTopBar->searchMode())
+		|| hideStoriesSetting;
 	const auto pulledDown = _scroll->position().overscroll
 		< -st::dialogsFilterSkip;
 	const auto hiddenInstant = _showAnimation
@@ -4901,6 +5768,7 @@ void Widget::updateStoriesVisibility(anim::type animated) {
 		|| (widthAnimation && _openedFolder)
 		|| _childList
 		|| _stories->empty()
+		|| (hideStoriesSetting && animated == anim::type::instant)
 		|| (pulledDown && hiddenAnimated);
 	const auto hidden = hiddenInstant || hiddenAnimated;
 	const auto changed = (_stories->toggledHidden() != hidden);
@@ -6901,10 +7769,12 @@ void Widget::updateTopBarActionsVisibility(anim::type animated) {
 		|| showingSuggestionsDuringWidthAnimation()
 		|| _childList;
 	const auto hiddenAnimated = searchHidesTopBarContent();
+	const auto hideStoriesSetting = Caelestia::Bool(u"hide_stories"_q);
 	const auto hasStories = _stories && !_stories->empty();
 	const auto lockHiddenInstant = hiddenInstant
 		|| !session().domain().local().hasLocalPasscode()
 		|| (hasStories
+			&& !hideStoriesSetting
 			&& _scroll->position().overscroll
 				< -st::dialogsFilterSkip);
 	const auto storyHiddenInstant = hiddenInstant
@@ -6924,7 +7794,7 @@ void Widget::updateTopBarActionsVisibility(anim::type animated) {
 			&& !lockWaitsForSuggestions,
 		lockHiddenInstant ? anim::type::instant : animated);
 	_addStory->toggle(
-		!storyHiddenInstant && !hiddenAnimated,
+		!storyHiddenInstant && !hiddenAnimated && !hideStoriesSetting,
 		storyHiddenInstant ? anim::type::instant : animated);
 	updateTopBarActionsPosition();
 }
@@ -7044,7 +7914,8 @@ void Widget::updateControlsGeometry() {
 			const auto barH = style::ConvertScale(38);
 			const auto barY = (filterAreaHeight - barH) / 2;
 			const auto barW = std::max(barH, int(base::SafeRound(barFilterWidth)));
-			barShown = barEnabled
+			const auto barActiveOrAnimating = barEnabled || (st.barVisProg > 0.005);
+			barShown = barActiveOrAnimating
 				&& (barFilterWidth >= style::ConvertScale(84))
 				&& (childListSliding
 					|| ((fullNarrowMorph < 0.65) && !_childList));
@@ -7068,6 +7939,10 @@ void Widget::updateControlsGeometry() {
 			if (barShown) {
 				st.bar->setGeometry(barLeftPos, barY, barW, barH);
 				st.bar->setOpacityFactor(barOpacity);
+				st.bar->setBarTransition(st.barVisProg);
+				st.bar->setAttribute(
+					Qt::WA_TransparentForMouseEvents,
+					st.barVisProg < 0.5);
 				st.bar->show();
 			} else {
 				st.bar->hide();
@@ -7516,6 +8391,10 @@ void Widget::paintEvent(QPaintEvent *e) {
 }
 
 void Widget::scrollToEntry(const RowDescriptor &entry) {
+	_animateNextScrollTo = true;
+	const auto guard = gsl::finally([&] {
+		_animateNextScrollTo = false;
+	});
 	_inner->scrollToEntry(entry);
 }
 

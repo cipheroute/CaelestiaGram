@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "mtproto/details/mtproto_serialized_request.h"
+#include "mtproto/mtproto_proxy_data.h"
 #include "mtproto/mtproto_response.h"
 
 namespace MTP {
@@ -49,6 +50,8 @@ public:
 		AuthKeysList keys;
 		QString deviceModel;
 		QString systemVersion;
+		std::optional<ProxyData::Settings> proxySettingsOverride;
+		ProxyData proxyOverride;
 	};
 
 	enum class Mode {
@@ -63,6 +66,13 @@ public:
 
 	void resolveProxyDomain(const QString &host);
 	void setGoodProxyDomain(const QString &host, const QString &ip);
+	void setProxyOverride(
+		std::optional<ProxyData::Settings> settings,
+		ProxyData proxy = {});
+	[[nodiscard]] bool hasProxyOverride() const;
+	[[nodiscard]] ProxyData::Settings effectiveProxySettings() const;
+	[[nodiscard]] ProxyData effectiveProxy() const;
+	[[nodiscard]] bool effectiveProxyEnabled() const;
 	void suggestMainDcId(DcId mainDcId);
 	void setMainDcId(DcId mainDcId);
 	[[nodiscard]] DcId mainDcId() const;

@@ -18,11 +18,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/chat/attach/attach_prepare.h"
+#include "ui/effects/animations.h"
 #include "ui/text/text.h"
 #include "ui/text/text_entity.h"
 #include "ui/widgets/fields/input_field.h"
 
 #include "styles/style_chat_helpers.h"
+
+#include <QtCore/QPointer>
+#include <QtWidgets/QGraphicsOpacityEffect>
+
+#include <algorithm>
 
 namespace Ui {
 
@@ -191,22 +197,95 @@ auto SetupCaptionAiButton(SetupCaptionAiButtonArgs &&args)
 		});
 	}));
 
-	const auto updateVisibility = [=] {
+	struct AiButtonFadeState {
+		bool targetVisible = false;
+		bool initialized = false;
+		Ui::Animations::Simple opacityAnim;
+		QPointer<QGraphicsOpacityEffect> opacityEffect;
+	};
+	const auto fadeState = button->lifetime().make_state<AiButtonFadeState>();
+
+	const auto ensureOpacityEffect = [=]() -> QGraphicsOpacityEffect* {
+		if (!fadeState->opacityEffect) {
+			auto *effect = new QGraphicsOpacityEffect(button);
+			effect->setOpacity(1.0);
+			button->setGraphicsEffect(effect);
+			fadeState->opacityEffect = effect;
+		}
+		return fadeState->opacityEffect.data();
+	};
+
+	const auto updateVisibility = [=](bool animated) {
 		const auto visible = !field->isHidden()
 			&& HasEnoughLinesForAi(session, field);
-		button->setVisible(visible);
+		if (fadeState->initialized && fadeState->targetVisible == visible) {
+			if (visible) {
+				UpdateCaptionAiButtonGeometry(button, field);
+				button->raise();
+			}
+			return;
+		}
+		fadeState->initialized = true;
+		fadeState->targetVisible = visible;
+		if (!animated || anim::Disabled()) {
+			fadeState->opacityAnim.stop();
+			if (fadeState->opacityEffect) {
+				button->setGraphicsEffect(nullptr);
+				fadeState->opacityEffect = nullptr;
+			}
+			button->setVisible(visible);
+			if (visible) {
+				UpdateCaptionAiButtonGeometry(button, field);
+				button->raise();
+			}
+			return;
+		}
+		const auto from = fadeState->opacityAnim.animating()
+			? std::clamp(fadeState->opacityAnim.value(visible ? 0. : 1.), 0., 1.)
+			: (button->isVisible() ? 1. : 0.);
+		const auto to = visible ? 1. : 0.;
 		if (visible) {
+			button->show();
 			UpdateCaptionAiButtonGeometry(button, field);
 			button->raise();
 		}
+		if (auto *effect = ensureOpacityEffect()) {
+			effect->setOpacity(from);
+		}
+		fadeState->opacityAnim.start(
+			[=] {
+				const auto value = std::clamp(
+					fadeState->opacityAnim.value(to),
+					0.,
+					1.);
+				if (fadeState->opacityEffect) {
+					fadeState->opacityEffect->setOpacity(value);
+				}
+				if (!fadeState->opacityAnim.animating()) {
+					if (fadeState->opacityEffect) {
+						button->setGraphicsEffect(nullptr);
+						fadeState->opacityEffect = nullptr;
+					}
+					if (!fadeState->targetVisible) {
+						button->hide();
+					}
+				}
+			},
+			from,
+			to,
+			visible ? crl::time(180) : crl::time(150),
+			anim::transition(anim::expressiveEffects));
 	};
 
 	rpl::merge(
 		field->heightChanges() | rpl::to_empty,
 		field->changes() | rpl::to_empty,
-		field->shownValue() | rpl::to_empty
+		field->shownValue() | rpl::to_empty,
+		Caelestia::Config::Instance().boolChanges(
+			u"disable_telegram_ai"_q
+		) | rpl::skip(1) | rpl::to_empty
 	) | rpl::on_next([=] {
-		updateVisibility();
+		updateVisibility(fadeState->initialized);
 	}, button->lifetime());
 
 	return button;

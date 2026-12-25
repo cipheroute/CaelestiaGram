@@ -250,8 +250,16 @@ void Session::restart() {
 
 void Session::refreshOptions() {
 	const auto &settings = Core::App().settings().proxy();
-	const auto &proxy = settings.selected();
-	const auto isEnabled = settings.isEnabled();
+	const auto effectiveSettings = _instance->effectiveProxySettings();
+	const auto effectiveProxy = (effectiveSettings == ProxyData::Settings::Enabled)
+		? _instance->effectiveProxy()
+		: ProxyData();
+	const auto isEnabled = (effectiveSettings == ProxyData::Settings::Enabled)
+		&& effectiveProxy.valid();
+	auto proxy = isEnabled ? effectiveProxy : ProxyData();
+	if (!isEnabled && effectiveSettings == ProxyData::Settings::Disabled) {
+		proxy.bypassGlobalProxy = true;
+	}
 	const auto proxyType = (isEnabled ? proxy.type : ProxyData::Type::None);
 	const auto useTcp = (proxyType != ProxyData::Type::Http);
 	const auto useHttp = (proxyType != ProxyData::Type::Mtproto)
@@ -262,7 +270,7 @@ void Session::refreshOptions() {
 		_instance->systemLangCode(),
 		_instance->cloudLangCode(),
 		_instance->langPackName(),
-		(isEnabled ? proxy : ProxyData()),
+		proxy,
 		useIPv4,
 		useIPv6,
 		useHttp,

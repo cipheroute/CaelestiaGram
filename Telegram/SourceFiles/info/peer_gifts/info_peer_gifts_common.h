@@ -252,7 +252,8 @@ private:
 	void paintUniqueBackgroundPattern(
 		QPainter &p,
 		not_null<Data::UniqueGift*> unique,
-		QRect inner);
+		QRect inner,
+		float64 radius);
 
 	void refreshLocked();
 	void setDocument(not_null<DocumentData*> document);
@@ -288,6 +289,7 @@ private:
 	base::flat_map<float64, QImage> _uniquePatternCache;
 	std::optional<Ui::Premium::ColoredMiniStars> _stars;
 	Ui::Animations::Simple _selectedAnimation;
+	Ui::Animations::Simple _hoverAnimation;
 	std::unique_ptr<Overview::Layout::Checkbox> _check;
 	ResalePrice _resalePrice;
 	GiftButtonMode _mode = GiftButtonMode::Full;
@@ -295,6 +297,8 @@ private:
 	bool _subscribed : 1 = false;
 	bool _patterned : 1 = false;
 	bool _selected : 1 = false;
+	bool _hovered : 1 = false;
+	bool _pressed : 1 = false;
 	bool _locked : 1 = false;
 	bool _playerFinished : 1 = false;
 	GiftButtonPlayback _playback : 2 = GiftButtonPlayback::Hover;

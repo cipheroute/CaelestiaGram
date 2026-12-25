@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_chat_filters.h"
 #include "apiwrap.h"
+#include "caelestia/caelestia_local_folders.h"
 #include "data/data_chat_filters.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
@@ -28,6 +29,10 @@ void RemoveChatFilter(
 		not_null<Main::Session*> session,
 		FilterId filterId,
 		std::vector<not_null<PeerData*>> leave) {
+	if (Caelestia::IsLocalFolderId(filterId)) {
+		session->data().chatsFilters().remove(filterId);
+		return;
+	}
 	const auto api = &session->api();
 	session->data().chatsFilters().apply(MTP_updateDialogFilter(
 		MTP_flags(MTPDupdateDialogFilter::Flag(0)),
@@ -85,6 +90,10 @@ void RemoveComplexChatFilter::request(
 	const auto simple = [=] {
 		confirm([=] { RemoveChatFilter(session, id, {}); });
 	};
+	if (Caelestia::IsLocalFolderId(id)) {
+		simple();
+		return;
+	}
 	const auto suggestRemoving = Api::ExtractSuggestRemoving(filter);
 	if (suggestRemoving.empty()) {
 		simple();

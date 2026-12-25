@@ -59,10 +59,14 @@ Domain::Domain(const QString &dataName)
 		CrashReports::SetAnnotation("Username", update.peer->username());
 	}, _lifetime);
 
+	_lastMaxAccounts = maxAccounts();
+
 	Caelestia::Config::Instance().changes(
 	) | rpl::on_next([=](const QString &key) {
 		if (key == u"hide_unread_tray"_q || key == u"hide_unread_all"_q) {
 			scheduleUpdateUnreadBadge();
+		} else if (key == u"max_accounts"_q) {
+			_lastMaxAccounts = maxAccounts();
 		}
 	}, _lifetime);
 }
@@ -203,6 +207,7 @@ void Domain::activateAfterStarting() {
 	}
 
 	activate(toActivate);
+	_lastMaxAccounts = maxAccounts();
 	removePasscodeIfEmpty();
 }
 
@@ -622,13 +627,10 @@ void Domain::scheduleWriteAccounts() {
 }
 
 int Domain::maxAccounts() const {
-	const auto premiumCount = ranges::count_if(accounts(), [](
-			const Main::Domain::AccountWithIndex &d) {
-		return d.account->sessionExists()
-			&& (d.account->session().premium()
-				|| d.account->session().isTestMode());
-	});
-	return std::min(int(premiumCount) + kMaxAccounts, kPremiumMaxAccounts);
+	return std::clamp(
+		Caelestia::Int(u"max_accounts"_q, 10),
+		kMaxAccounts,
+		kPremiumMaxAccounts);
 }
 
 rpl::producer<int> Domain::maxAccountsChanges() const {

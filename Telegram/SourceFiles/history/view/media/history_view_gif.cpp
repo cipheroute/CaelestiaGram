@@ -363,14 +363,11 @@ QSize Gif::sizeForAspectRatio() const {
 }
 
 QSize Gif::countThumbSize(int &inOutWidthMax) const {
-	const auto item = _parent->data();
-	const auto widePost = Caelestia::Bool(u"wide_posts"_q)
-		&& _data->isVideoFile()
-		&& item->isPost()
-		&& item->history()->peer->isBroadcast()
-		&& !_parent->hasOutLayout();
+	const auto wideMedia = !_data->isVideoMessage()
+		&& (_data->isVideoFile() || Caelestia::Bool(u"wide_bubbles"_q, false))
+		&& Message::IsCaelestiaWideElement(_parent);
 	const auto hostedInstantView = IsHostedInstantViewMedia(_parent)
-		|| widePost;
+		|| wideMedia;
 	const auto maxSize = [&] {
 		if (hostedInstantView) {
 			return std::max(inOutWidthMax, 1);
@@ -454,6 +451,10 @@ QSize Gif::countCurrentSize(int newWidth) {
 	_ephemeral.topAdded = 0;
 
 	const auto hostedInstantView = IsHostedInstantViewMedia(_parent);
+	const auto wideMedia = !_data->isVideoMessage()
+		&& (_data->isVideoFile() || Caelestia::Bool(u"wide_bubbles"_q, false))
+		&& Message::IsCaelestiaWideElement(_parent);
+	const auto fullWidth = hostedInstantView || wideMedia;
 	auto thumbMaxWidth = newWidth;
 	const auto scaled = countThumbSize(thumbMaxWidth);
 	const auto minWidthByInfo = hostedInstantView
@@ -483,7 +484,7 @@ QSize Gif::countCurrentSize(int newWidth) {
 			accumulate_max(captionMaxWidth, botTop->maxWidth);
 		}
 		const auto maxWithCaption = std::min(
-			st::msgMaxWidth,
+			fullWidth ? thumbMaxWidth : st::msgMaxWidth,
 			captionMaxWidth);
 		newWidth = std::min(
 			std::max(newWidth, maxWithCaption),

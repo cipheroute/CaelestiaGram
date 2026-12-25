@@ -3680,6 +3680,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					}, &st::menuIconForward);
 				}
 				Caelestia::AddMessageMenuActions(_menu.get(), item, _controller);
+				if (!hasCopyRestriction(item)) {
+					Iv::AddSaveRichMessageHtmlAction(_menu, controller, item);
+				}
 				if (HistoryView::CanAddOfferToMessage(item)) {
 					_menu->addAction(tr::lng_context_add_offer(tr::now), [=] {
 						Api::AddOfferToMessage(_controller->uiShow(), itemId);
@@ -3999,6 +4002,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					}, &st::menuIconForward);
 				}
 				Caelestia::AddMessageMenuActions(_menu.get(), item, _controller);
+				if (!hasCopyRestriction(item)) {
+					Iv::AddSaveRichMessageHtmlAction(_menu, controller, item);
+				}
 				if (HistoryView::CanAddOfferToMessage(item)) {
 					_menu->addAction(tr::lng_context_add_offer(tr::now), [=] {
 						Api::AddOfferToMessage(_controller->uiShow(), itemId);

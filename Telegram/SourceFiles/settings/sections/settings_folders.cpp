@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/filters/edit_filter_box.h"
 #include "boxes/premium_limits_box.h"
 #include "boxes/premium_preview_box.h"
+#include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_local_folders.h"
 #include "core/application.h"
 #include "core/ui_integration.h"
 #include "data/data_chat_filters.h"
@@ -171,6 +173,11 @@ struct FilterRow {
 	const auto result = count
 		? tr::lng_filters_chats_count(tr::now, lt_count_short, count)
 		: tr::lng_filters_no_chats(tr::now);
+	if (filter.isLocal()) {
+		return result
+			+ (' ' + Ui::kQBullet + ' ')
+			+ Caelestia::Loc(u"Локальная"_q, u"Local"_q);
+	}
 	return filter.chatlist()
 		? (result
 			+ (' ' + Ui::kQBullet + ' ')
@@ -481,11 +488,12 @@ void SetupFilterRowButton(
 		Fn<FilterRow*(not_null<FilterRowButton*>)> find) {
 	button->restoreRequests(
 	) | rpl::on_next([=] {
-		if (showLimitReached()) {
+		const auto row = find(button);
+		if (!row->filter.isLocal() && showLimitReached()) {
 			return;
 		}
 		button->setRemoved(false);
-		find(button)->removed = false;
+		row->removed = false;
 	}, button->lifetime());
 	button->setClickedCallback([=] {
 		const auto found = find(button);
@@ -495,6 +503,9 @@ void SetupFilterRowButton(
 		const auto doneCallback = [=](const Data::ChatFilter &result) {
 			find(button)->filter = result;
 			button->updateData(result);
+			if (result.isLocal()) {
+				controller->session().data().chatsFilters().set(result);
+			}
 		};
 		const auto saveAnd = [=](
 				const Data::ChatFilter &data,
@@ -528,10 +539,11 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 		return &*i;
 	};
 	const auto showLimitReached = [=] {
-		const auto removed = ranges::count_if(
+		const auto count = int(ranges::count_if(
 			state->rows,
-			&FilterRow::removed);
-		const auto count = int(state->rows.size() - removed);
+			[](const FilterRow &row) {
+				return !row.removed && !row.filter.isLocal();
+			}));
 		if (count < limit()) {
 			return false;
 		}
@@ -540,10 +552,17 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 	};
 	const auto markForRemovalSure = [=](not_null<FilterRowButton*> button) {
 		const auto row = find(button);
-		auto suggestRemoving = Api::ExtractSuggestRemoving(row->filter);
 		if (row->removed || row->removePeersRequestId > 0) {
 			return;
-		} else if (!suggestRemoving.empty()) {
+		}
+		if (row->filter.isLocal()) {
+			row->removePeers = {};
+			row->removed = true;
+			button->setRemoved(true);
+			return;
+		}
+		auto suggestRemoving = Api::ExtractSuggestRemoving(row->filter);
+		if (!suggestRemoving.empty()) {
 			const auto chosen = crl::guard(button, [=](
 					std::vector<not_null<PeerData*>> peers) {
 				const auto row = find(button);
@@ -568,7 +587,7 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 		const auto row = find(button);
 		if (row->removed || row->removePeersRequestId > 0) {
 			return;
-		} else if (row->filter.hasMyLinks()) {
+		} else if (!row->filter.isLocal() && row->filter.hasMyLinks()) {
 			controller->show(Ui::MakeConfirmBox({
 				.text = { tr::lng_filters_delete_sure(tr::now) },
 				.confirmed = crl::guard(button, [=](Fn<void()> close) {
@@ -586,7 +605,9 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 		const auto row = find(button);
 		if (row->removed || row->removePeersRequestId > 0) {
 			return;
-		} else if (row->filter.chatlist() && !row->removePeersRequestId) {
+		} else if (!row->filter.isLocal()
+				&& row->filter.chatlist()
+				&& !row->removePeersRequestId) {
 			row->removePeersRequestId = session->api().request(
 				MTPchatlists_GetLeaveChatlistSuggestions(
 					MTP_inputChatlistDialogFilter(
@@ -620,7 +641,9 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 		}, button->lifetime());
 		SetupFilterRowButton(controller, state, button, showLimitReached, find);
 		state->rows.push_back({ button, filter });
-		state->count = state->rows.size();
+		state->count = int(ranges::count_if(
+			state->rows,
+			[](const FilterRow &row) { return !row.filter.isLocal(); }));
 
 		const auto filters = &controller->session().data().chatsFilters();
 		const auto id = filter.id();
@@ -716,6 +739,48 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 			crl::guard(container, saveAnd)));
 	});
 
+	const auto createLocalButton = AddButtonWithIcon(
+		container,
+		rpl::single(Caelestia::Loc(
+			u"Создать локальную папку"_q,
+			u"Create local folder"_q)),
+		st::settingsButtonActive,
+		{ &st::settingsIconAdd, IconType::Round, &st::windowBgActive });
+	createLocalButton->setClickedCallback([=] {
+		auto existingIds = std::vector<FilterId>();
+		for (const auto &f : session->data().chatsFilters().list()) {
+			existingIds.push_back(f.id());
+		}
+		for (const auto &row : state->rows) {
+			existingIds.push_back(row.filter.id());
+		}
+		const auto localId = Caelestia::NextLocalFolderId(existingIds);
+		const auto created = std::make_shared<FilterRowButton*>(nullptr);
+		const auto doneCallback = [=](const Data::ChatFilter &result) {
+			if (const auto button = *created) {
+				find(button)->filter = result;
+				button->updateData(result);
+			} else {
+				*created = addFilter(result);
+			}
+			session->data().chatsFilters().set(result);
+		};
+		const auto saveAnd = [=](
+				const Data::ChatFilter &data,
+				Fn<void(Data::ChatFilter)> next) {
+			doneCallback(data);
+			if (next) {
+				next(data);
+			}
+		};
+		controller->window().show(Box(
+			EditFilterBox,
+			controller,
+			Data::ChatFilter().withId(localId),
+			crl::guard(container, doneCallback),
+			crl::guard(container, saveAnd)));
+	});
+
 	const auto prepareGoodIdsForNewFilters = [=] {
 		const auto &list = session->data().chatsFilters().list();
 
@@ -730,7 +795,7 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 		auto result = base::flat_map<not_null<FilterRowButton*>, FilterId>();
 		for (auto &row : state->rows) {
 			const auto id = row.filter.id();
-			if (row.removed) {
+			if (row.removed || row.filter.isLocal()) {
 				continue;
 			} else if (!id
 				|| !ranges::contains(list, id, &Data::ChatFilter::id)) {
@@ -752,6 +817,8 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 		auto addRequests = std::vector<MTPmessages_UpdateDialogFilter>();
 		auto removeRequests = std::vector<MTPmessages_UpdateDialogFilter>();
 		auto removeChatlistRequests = std::vector<MTPchatlists_LeaveChatlist>();
+		auto localUpdates = std::vector<Data::ChatFilter>();
+		auto localRemovals = std::vector<FilterId>();
 
 		const auto &realFilters = session->data().chatsFilters();
 		const auto &list = realFilters.list();
@@ -763,6 +830,19 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 			const auto id = row.filter.id();
 			const auto removed = row.removed;
 			const auto i = ranges::find(list, id, &Data::ChatFilter::id);
+			if (row.filter.isLocal()) {
+				if (removed) {
+					if (i != end(list)) {
+						localRemovals.push_back(id);
+					}
+				} else {
+					if (i == end(list) || !(*i == row.filter)) {
+						localUpdates.push_back(row.filter);
+					}
+					order.push_back(id);
+				}
+				continue;
+			}
 			if (removed && (i == end(list) || id == FilterId(0))) {
 				continue;
 			} else if (!removed && i != end(list) && *i == row.filter) {
@@ -846,7 +926,9 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 			updates = std::move(updates),
 			addRequests = std::move(addRequests),
 			removeRequests = std::move(removeRequests),
-			removeChatlistRequests = std::move(removeChatlistRequests)
+			removeChatlistRequests = std::move(removeChatlistRequests),
+			localUpdates = std::move(localUpdates),
+			localRemovals = std::move(localRemovals)
 		] {
 			const auto api = &session->api();
 			const auto filters = &session->data().chatsFilters();
@@ -859,6 +941,12 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
 					next(updated);
 				}
 			};
+			for (const auto id : localRemovals) {
+				filters->remove(id);
+			}
+			for (const auto &localFilter : localUpdates) {
+				filters->set(localFilter);
+			}
 			for (const auto &update : updates) {
 				filters->apply(update);
 			}
@@ -904,10 +992,11 @@ void SetupRecommendedSection(
 	};
 
 	const auto showLimitReached = [=] {
-		const auto removed = ranges::count_if(
+		const auto count = int(ranges::count_if(
 			state->rows,
-			&FilterRow::removed);
-		const auto count = int(state->rows.size() - removed);
+			[](const FilterRow &row) {
+				return !row.removed && !row.filter.isLocal();
+			}));
 		if (count < limit()) {
 			return false;
 		}
@@ -932,7 +1021,9 @@ void SetupRecommendedSection(
 		}, button->lifetime());
 		SetupFilterRowButton(controller, state, button, showLimitReached, find);
 		state->rows.push_back({ button, filter });
-		state->count = state->rows.size();
+		state->count = int(ranges::count_if(
+			state->rows,
+			[](const FilterRow &row) { return !row.filter.isLocal(); }));
 
 		filtersWrap->resizeToWidth(container->width());
 		return button;

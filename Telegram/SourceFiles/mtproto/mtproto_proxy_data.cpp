@@ -570,7 +570,9 @@ ProxyData ToDirectIpProxy(const ProxyData &proxy, int ipIndex) {
 
 QNetworkProxy ToNetworkProxy(const ProxyData &proxy) {
 	if (proxy.type == ProxyData::Type::None) {
-		return QNetworkProxy::DefaultProxy;
+		return proxy.bypassGlobalProxy
+			? QNetworkProxy::NoProxy
+			: QNetworkProxy::DefaultProxy;
 	} else if (proxy.type == ProxyData::Type::Mtproto
 		|| proxy.type == ProxyData::Type::Web) {
 		return QNetworkProxy::NoProxy;

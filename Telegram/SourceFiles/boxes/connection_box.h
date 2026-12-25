@@ -91,6 +91,9 @@ public:
 	void openBrowser(int id);
 	object_ptr<Ui::BoxContent> editItemBox(int id);
 	object_ptr<Ui::BoxContent> addNewItemBox();
+	[[nodiscard]] QString accountProxyLabel() const;
+	[[nodiscard]] rpl::producer<QString> accountProxyLabelValue() const;
+	[[nodiscard]] object_ptr<Ui::BoxContent> editAccountProxyBox();
 	bool setProxySettings(ProxyData::Settings value);
 	void setProxyRotationEnabled(bool enabled);
 	void setProxyRotationTimeout(int value);

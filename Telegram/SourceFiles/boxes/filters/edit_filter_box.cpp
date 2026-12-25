@@ -14,6 +14,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/filters/edit_filter_links.h"
 #include "boxes/premium_limits_box.h"
 #include "boxes/premium_preview_box.h"
+#include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_local_folders.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
 #include "chat_helpers/message_field.h"
 #include "chat_helpers/tabbed_panel.h"
@@ -143,13 +145,16 @@ void EditExceptions(
 		Fn<void()> refresh) {
 	const auto include = (options & Flag::Contacts) != Flags(0);
 	const auto rules = data->current();
+	const auto isLocal = rules.isLocal();
 	const auto session = &window->session();
-	const auto limit = Data::PremiumLimits(
-		session
-	).dialogFiltersChatsCurrent();
-	const auto showLimitReached = [=] {
-		window->show(Box(FilterChatsLimitBox, session, limit, include));
-	};
+	const auto limit = isLocal
+		? Caelestia::kLocalFolderChatsLimit
+		: Data::PremiumLimits(session).dialogFiltersChatsCurrent();
+	const auto showLimitReached = isLocal
+		? Fn<void()>(nullptr)
+		: Fn<void()>([=] {
+			window->show(Box(FilterChatsLimitBox, session, limit, include));
+		});
 	auto controller = std::make_unique<EditFilterChatsListController>(
 		session,
 		(include
@@ -575,48 +580,67 @@ void EditFilterBox(
 		rpl::variable<int> colorIndex;
 		base::unique_qptr<ChatHelpers::TabbedPanel> emojiPanel;
 	};
+	const auto isLocal = filter.isLocal();
+	const auto maxTitleLength = isLocal ? 24 : kMaxFilterTitleLength;
 	const auto owner = &window->session().data();
 	const auto state = box->lifetime().make_state<State>(State{
 		.rules = filter,
-		.chatlist = filter.chatlist(),
+		.chatlist = isLocal ? false : filter.chatlist(),
 		.creating = filter.title().empty(),
 		.title = filter.titleText(),
 		.staticTitle = filter.staticTitle(),
 	});
 	state->colorIndex = filter.colorIndex().value_or(kNoTag);
-	state->links = owner->chatsFilters().chatlistLinks(filter.id()),
+	if (!isLocal) {
+		state->links = owner->chatsFilters().chatlistLinks(filter.id());
+	}
 	state->hasLinks = state->links.value() | rpl::map([=](const auto &v) {
 		return !v.empty();
 	});
-	state->hasLinks.value() | rpl::filter(
-		_1
-	) | rpl::on_next([=] {
-		state->chatlist = true;
-	}, box->lifetime());
+	if (!isLocal) {
+		state->hasLinks.value() | rpl::filter(
+			_1
+		) | rpl::on_next([=] {
+			state->chatlist = true;
+		}, box->lifetime());
+	}
 
 	const auto data = &state->rules;
 
-	owner->chatsFilters().isChatlistChanged(
-	) | rpl::filter([=](FilterId id) {
-		return (id == data->current().id());
-	}) | rpl::on_next([=](FilterId id) {
-		const auto filters = &owner->chatsFilters();
-		const auto &list = filters->list();
-		const auto i = ranges::find(list, id, &Data::ChatFilter::id);
-		if (i == end(list)) {
-			return;
-		}
-		*data = data->current().withChatlist(i->chatlist(), i->hasMyLinks());
-		if (!i->chatlist() && !state->hasLinks.current()) {
-			state->chatlist = false;
-		}
-	}, box->lifetime());
+	if (!isLocal) {
+		owner->chatsFilters().isChatlistChanged(
+		) | rpl::filter([=](FilterId id) {
+			return (id == data->current().id());
+		}) | rpl::on_next([=](FilterId id) {
+			const auto filters = &owner->chatsFilters();
+			const auto &list = filters->list();
+			const auto i = ranges::find(list, id, &Data::ChatFilter::id);
+			if (i == end(list)) {
+				return;
+			}
+			*data = data->current().withChatlist(i->chatlist(), i->hasMyLinks());
+			if (!i->chatlist() && !state->hasLinks.current()) {
+				state->chatlist = false;
+			}
+		}, box->lifetime());
+	}
 
 	box->setWidth(st::boxWideWidth);
-	box->setTitle(rpl::conditional(
-		state->creating.value(),
-		tr::lng_filters_new(),
-		tr::lng_filters_edit()));
+	if (isLocal) {
+		box->setTitle(rpl::conditional(
+			state->creating.value(),
+			rpl::single(Caelestia::Loc(
+				u"Новая локальная папка"_q,
+				u"New Local Folder"_q)),
+			rpl::single(Caelestia::Loc(
+				u"Локальная папка"_q,
+				u"Edit Local Folder"_q))));
+	} else {
+		box->setTitle(rpl::conditional(
+			state->creating.value(),
+			tr::lng_filters_new(),
+			tr::lng_filters_edit()));
+	}
 	box->setCloseByOutsideClick(false);
 
 	const auto session = &window->session();
@@ -642,7 +666,7 @@ void EditFilterBox(
 	}, Ui::InputField::HistoryAction::Clear);
 	Ui::AddLengthLimitLabel(
 		name,
-		kMaxFilterTitleLength,
+		maxTitleLength,
 		Ui::LengthLimitLabelOptions{
 			.customThreshold = 0,
 			.customUpdatePosition = [=](QSize parent, QSize label) {
@@ -1040,7 +1064,7 @@ void EditFilterBox(
 		const auto staticTitle = !title.entities.isEmpty()
 			&& state->staticTitle.current();
 		const auto rules = data->current();
-		if (Ui::ComputeFieldCharacterCount(name) > kMaxFilterTitleLength
+		if (Ui::ComputeFieldCharacterCount(name) > maxTitleLength
 			|| title.empty()) {
 			name->showError();
 			box->scrollToY(0);
@@ -1063,93 +1087,101 @@ void EditFilterBox(
 		).withColorIndex(colorIndex);
 	};
 
-	Ui::AddSubsectionTitle(
-		content,
-		rpl::conditional(
+	if (!isLocal) {
+		Ui::AddSubsectionTitle(
+			content,
+			rpl::conditional(
+				state->hasLinks.value(),
+				tr::lng_filters_link_has(),
+				tr::lng_filters_link()));
+
+		state->hasLinks.changes() | rpl::on_next([=] {
+			content->resizeToWidth(content->widthNoMargins());
+		}, content->lifetime());
+
+		if (filter.chatlist()) {
+			window->session().data().chatsFilters().reloadChatlistLinks(
+				filter.id());
+		}
+
+		const auto createLink = AddToggledButton(
+			content,
+			state->hasLinks.value() | rpl::map(!rpl::mappers::_1),
+			tr::lng_filters_link_create(),
+			st::settingsButtonActive,
+			{ &st::settingsFolderShareIcon, IconType::Simple });
+		const auto addLink = AddToggledButton(
+			content,
 			state->hasLinks.value(),
-			tr::lng_filters_link_has(),
-			tr::lng_filters_link()));
+			tr::lng_group_invite_add(),
+			st::settingsButtonActive,
+			{ &st::settingsIconAdd, IconType::Round, &st::windowBgActive });
 
-	state->hasLinks.changes() | rpl::on_next([=] {
-		content->resizeToWidth(content->widthNoMargins());
-	}, content->lifetime());
+		SetupFilterLinks(
+			content,
+			window,
+			state->links.value(),
+			[=] { return collect().value_or(Data::ChatFilter()); });
 
-	if (filter.chatlist()) {
-		window->session().data().chatsFilters().reloadChatlistLinks(
-			filter.id());
-	}
+		rpl::merge(
+			createLink->clicks(),
+			addLink->clicks()
+		) | rpl::filter(
+			(rpl::mappers::_1 == Qt::LeftButton)
+		) | rpl::on_next([=](Qt::MouseButton button) {
+			const auto result = collect();
+			if (!result || !GoodForExportFilterLink(window, *result)) {
+				return;
+			}
+			const auto shared = CollectFilterLinkChats(*result);
+			if (shared.empty()) {
+				window->show(ShowLinkBox(window, *result, {}));
+				return;
+			}
+			saveAnd(*result, crl::guard(box, [=](Data::ChatFilter updated) {
+				state->creating = false;
 
-	const auto createLink = AddToggledButton(
-		content,
-		state->hasLinks.value() | rpl::map(!rpl::mappers::_1),
-		tr::lng_filters_link_create(),
-		st::settingsButtonActive,
-		{ &st::settingsFolderShareIcon, IconType::Simple });
-	const auto addLink = AddToggledButton(
-		content,
-		state->hasLinks.value(),
-		tr::lng_group_invite_add(),
-		st::settingsButtonActive,
-		{ &st::settingsIconAdd, IconType::Round, &st::windowBgActive });
+				// Comparison of ChatFilter-s don't take id into account!
+				data->force_assign(updated);
+				const auto id = updated.id();
+				state->links = owner->chatsFilters().chatlistLinks(id);
+				ExportFilterLink(id, shared, crl::guard(box, [=](
+						Data::ChatFilterLink link) {
+					Expects(link.id == id);
 
-	SetupFilterLinks(
-		content,
-		window,
-		state->links.value(),
-		[=] { return collect().value_or(Data::ChatFilter()); });
-
-	rpl::merge(
-		createLink->clicks(),
-		addLink->clicks()
-	) | rpl::filter(
-		(rpl::mappers::_1 == Qt::LeftButton)
-	) | rpl::on_next([=](Qt::MouseButton button) {
-		const auto result = collect();
-		if (!result || !GoodForExportFilterLink(window, *result)) {
-			return;
-		}
-		const auto shared = CollectFilterLinkChats(*result);
-		if (shared.empty()) {
-			window->show(ShowLinkBox(window, *result, {}));
-			return;
-		}
-		saveAnd(*result, crl::guard(box, [=](Data::ChatFilter updated) {
-			state->creating = false;
-
-			// Comparison of ChatFilter-s don't take id into account!
-			data->force_assign(updated);
-			const auto id = updated.id();
-			state->links = owner->chatsFilters().chatlistLinks(id);
-			ExportFilterLink(id, shared, crl::guard(box, [=](
-					Data::ChatFilterLink link) {
-				Expects(link.id == id);
-
-				*data = data->current().withChatlist(true, true);
-				window->show(ShowLinkBox(window, updated, link));
-			}), crl::guard(box, [=](QString error) {
-				const auto session = &window->session();
-				if (error == u"CHATLISTS_TOO_MUCH"_q) {
-					window->show(Box(ShareableFiltersLimitBox, session));
-				} else if (error == u"INVITES_TOO_MUCH"_q) {
-					window->show(Box(FilterLinksLimitBox, session));
-				} else if (error == u"CHANNELS_TOO_MUCH"_q) {
-					window->show(Box(ChannelsLimitBox, session));
-				} else if (error == u"USER_CHANNELS_TOO_MUCH"_q) {
-					window->showToast(
-						{ tr::lng_filters_link_group_admin_error(tr::now) });
-				} else {
-					window->show(ShowLinkBox(window, updated, { .id = id }));
-				}
+					*data = data->current().withChatlist(true, true);
+					window->show(ShowLinkBox(window, updated, link));
+				}), crl::guard(box, [=](QString error) {
+					const auto session = &window->session();
+					if (error == u"CHATLISTS_TOO_MUCH"_q) {
+						window->show(Box(ShareableFiltersLimitBox, session));
+					} else if (error == u"INVITES_TOO_MUCH"_q) {
+						window->show(Box(FilterLinksLimitBox, session));
+					} else if (error == u"CHANNELS_TOO_MUCH"_q) {
+						window->show(Box(ChannelsLimitBox, session));
+					} else if (error == u"USER_CHANNELS_TOO_MUCH"_q) {
+						window->showToast(
+							{ tr::lng_filters_link_group_admin_error(tr::now) });
+					} else {
+						window->show(ShowLinkBox(window, updated, { .id = id }));
+					}
+				}));
 			}));
-		}));
-	}, createLink->lifetime());
-	Ui::AddSkip(content);
-	Ui::AddDividerText(
-		content,
-		rpl::conditional(
-			state->hasLinks.value(),
-			tr::lng_filters_link_about_many(),
-			tr::lng_filters_link_about()));
+		}, createLink->lifetime());
+		Ui::AddSkip(content);
+		Ui::AddDividerText(
+			content,
+			rpl::conditional(
+				state->hasLinks.value(),
+				tr::lng_filters_link_about_many(),
+				tr::lng_filters_link_about()));
+	} else {
+		Ui::AddDividerText(
+			content,
+			rpl::single(Caelestia::Loc(
+				u"Локальная папка хранится только на этом устройстве. Лимиты Telegram на количество папок и чатов не действуют."_q,
+				u"Local folder is stored only on this device. Telegram folder and chat count limits do not apply."_q)));
+	}
 
 	const auto show = box->uiShow();
 	const auto refreshPreviews = [=] {
@@ -1164,7 +1196,9 @@ void EditFilterBox(
 		EditExceptions(
 			window,
 			box,
-			kTypes | (state->chatlist.current() ? Flag::Chatlist : Flag()),
+			kTypes | ((!isLocal && state->chatlist.current())
+				? Flag::Chatlist
+				: Flag()),
 			data,
 			updateDefaultTitle,
 			refreshPreviews);
@@ -1209,6 +1243,10 @@ void EditExistingFilter(
 	const auto doneCallback = [=](const Data::ChatFilter &result) {
 		Expects(id == result.id());
 
+		if (result.isLocal()) {
+			session->data().chatsFilters().set(result);
+			return;
+		}
 		const auto tl = result.tl();
 		session->data().chatsFilters().apply(MTP_updateDialogFilter(
 			MTP_flags(MTPDupdateDialogFilter::Flag::f_filter),

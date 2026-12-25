@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_updates.h"
 #include "base/platform/base_platform_info.h"
+#include "caelestia/caelestia_account_proxy.h"
 #include "core/application.h"
 #include "data/data_changes.h"
 #include "data/data_session.h"
@@ -47,6 +48,7 @@ constexpr auto kWideIdsTag = ~uint64(0);
 
 Account::Account(not_null<Domain*> domain, const QString &dataName, int index)
 : _domain(domain)
+, _index(index)
 , _local(std::make_unique<Storage::Account>(
 	this,
 	ComposeDataString(dataName, index))) {
@@ -76,12 +78,24 @@ std::unique_ptr<MTP::Config> Account::prepareToStart(
 	return _local->start(std::move(localKey));
 }
 
+uint64 Account::proxyAccountUserId() const {
+	if (const auto session = maybeSession()) {
+		return session->userId().bare;
+	}
+	return _sessionUserId.bare;
+}
+
 void Account::start(std::unique_ptr<MTP::Config> config) {
 	_appConfig = std::make_unique<AppConfig>(this);
 	startMtp(config
 		? std::move(config)
 		: std::make_unique<MTP::Config>(
 			Core::App().fallbackProductionConfig()));
+	if (const auto session = maybeSession()) {
+		Caelestia::AccountProxy::MigrateSlotToUserId(
+			_index,
+			session->userId().bare);
+	}
 	_appConfig->start();
 	watchProxyChanges();
 	watchSessionChanges();
@@ -97,6 +111,9 @@ void Account::watchProxyChanges() {
 
 	Core::App().proxyChanges(
 	) | rpl::on_next([=](const ProxyChange &change) {
+		if (_mtp && _mtp->hasProxyOverride()) {
+			return;
+		}
 		const auto key = [&](const MTP::ProxyData &proxy) {
 			return (proxy.type == MTP::ProxyData::Type::Mtproto
 				|| proxy.type == MTP::ProxyData::Type::Web)
@@ -109,17 +126,86 @@ void Account::watchProxyChanges() {
 				_mtp->reInitConnection(_mtp->mainDcId());
 			}
 		}
-		if (_mtpForKeysDestroy) {
+		if (_mtpForKeysDestroy && !_mtpForKeysDestroy->hasProxyOverride()) {
 			_mtpForKeysDestroy->restart();
 		}
 	}, _lifetime);
+
+	Caelestia::Config::Instance().changes(
+	) | rpl::filter([](const QString &key) {
+		return key == QString::fromLatin1(
+			Caelestia::AccountProxy::kConfigKey);
+	}) | rpl::on_next([=] {
+		applyAccountProxy(true);
+	}, _lifetime);
+}
+
+void Account::applyAccountProxy(bool restartIfChanged) {
+	const auto entry = Caelestia::AccountProxy::Load(
+		proxyAccountUserId(),
+		_index);
+	const auto overrideSettings
+		= Caelestia::AccountProxy::OverrideSettings(entry);
+	const auto overrideProxy = (overrideSettings
+			== MTP::ProxyData::Settings::Enabled)
+		? entry.proxy
+		: MTP::ProxyData();
+	const auto mtprotoKey = [](const MTP::ProxyData &proxy) {
+		return (proxy.type == MTP::ProxyData::Type::Mtproto
+			|| proxy.type == MTP::ProxyData::Type::Web)
+			? std::make_pair(proxy.host, proxy.port)
+			: std::make_pair(QString(), uint32(0));
+	};
+	const auto wasSettings = _mtp
+		? _mtp->effectiveProxySettings()
+		: MTP::ProxyData::Settings::System;
+	const auto wasProxy = _mtp
+		? _mtp->effectiveProxy()
+		: MTP::ProxyData();
+	if (_mtp) {
+		_mtp->setProxyOverride(overrideSettings, overrideProxy);
+	}
+	if (_mtpForKeysDestroy) {
+		_mtpForKeysDestroy->setProxyOverride(
+			overrideSettings,
+			overrideProxy);
+	}
+	if (!restartIfChanged || !_mtp) {
+		return;
+	}
+	const auto nowSettings = _mtp->effectiveProxySettings();
+	const auto nowProxy = _mtp->effectiveProxy();
+	const auto changed = (wasSettings != nowSettings)
+		|| ((nowSettings == MTP::ProxyData::Settings::Enabled)
+			&& (wasProxy != nowProxy));
+	if (!changed) {
+		return;
+	}
+	_mtp->restart();
+	if (mtprotoKey(wasProxy) != mtprotoKey(nowProxy)) {
+		_mtp->reInitConnection(_mtp->mainDcId());
+	}
+	if (_mtpForKeysDestroy) {
+		_mtpForKeysDestroy->restart();
+	}
+	if (_domain->started() && (this == &_domain->active())) {
+		Core::App().settings().proxy().connectionTypeChangesNotify();
+	}
 }
 
 void Account::watchSessionChanges() {
 	sessionChanges(
 	) | rpl::on_next([=](Session *session) {
-		if (!session && _mtp) {
-			_mtp->setUserPhone(QString());
+		if (session) {
+			Caelestia::AccountProxy::MigrateSlotToUserId(
+				_index,
+				session->userId().bare);
+			applyAccountProxy(true);
+		} else {
+			if (_mtp) {
+				_mtp->setUserPhone(QString());
+			}
+			applyAccountProxy(true);
 		}
 	}, _lifetime);
 }
@@ -431,6 +517,14 @@ void Account::startMtp(std::unique_ptr<MTP::Config> config) {
 	fields.config = std::move(config);
 	fields.deviceModel = Platform::DeviceModelPretty();
 	fields.systemVersion = Platform::SystemVersionPretty();
+	const auto proxyEntry = Caelestia::AccountProxy::Load(
+		proxyAccountUserId(),
+		_index);
+	fields.proxySettingsOverride
+		= Caelestia::AccountProxy::OverrideSettings(proxyEntry);
+	if (fields.proxySettingsOverride == MTP::ProxyData::Settings::Enabled) {
+		fields.proxyOverride = proxyEntry.proxy;
+	}
 	_mtp = std::make_unique<MTP::Instance>(
 		MTP::Instance::Mode::Normal,
 		std::move(fields));
@@ -474,7 +568,9 @@ void Account::startMtp(std::unique_ptr<MTP::Config> config) {
 	_mtp->setStateChangedHandler([=](MTP::ShiftedDcId dc, int32 state) {
 		if (dc == _mtp->mainDcId()) {
 			Core::App().settings().proxy().connectionTypeChangesNotify();
-			Core::App().checkProxyRotation(this, state);
+			if (!_mtp->hasProxyOverride()) {
+				Core::App().checkProxyRotation(this, state);
+			}
 		}
 	});
 	_mtp->setSessionResetHandler([=](MTP::ShiftedDcId shiftedDcId) {
@@ -579,6 +675,15 @@ void Account::destroyMtpKeys(MTP::AuthKeysList &&keys) {
 	destroyFields.keys = std::move(keys);
 	destroyFields.deviceModel = Platform::DeviceModelPretty();
 	destroyFields.systemVersion = Platform::SystemVersionPretty();
+	const auto proxyEntry = Caelestia::AccountProxy::Load(
+		proxyAccountUserId(),
+		_index);
+	destroyFields.proxySettingsOverride
+		= Caelestia::AccountProxy::OverrideSettings(proxyEntry);
+	if (destroyFields.proxySettingsOverride
+		== MTP::ProxyData::Settings::Enabled) {
+		destroyFields.proxyOverride = proxyEntry.proxy;
+	}
 	_mtpForKeysDestroy = std::make_unique<MTP::Instance>(
 		MTP::Instance::Mode::KeysDestroyer,
 		std::move(destroyFields));

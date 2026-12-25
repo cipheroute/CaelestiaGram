@@ -218,10 +218,13 @@ Application::Application()
 	_platformIntegration->init();
 
 	Caelestia::Config::Instance().setWorkingDir(cWorkingDir());
+	const auto streamerRefreshTimer = _lifetime.make_state<base::Timer>([] {
+		Caelestia::Streamer::Refresh();
+	});
 	Caelestia::Config::Instance().boolChanges(
 		u"streamer_mode"_q
-	) | rpl::skip(1) | rpl::on_next([] {
-		Caelestia::Streamer::Refresh();
+	) | rpl::skip(1) | rpl::on_next([=] {
+		streamerRefreshTimer->callOnce(40);
 	}, _lifetime);
 	rpl::combine(
 		Caelestia::Config::Instance().intChanges(u"avatar_corners"_q, 28),
@@ -250,6 +253,13 @@ Application::Application()
 	) | rpl::skip(1) | rpl::on_next([=] {
 		_notifications->resetSound();
 	}, _lifetime);
+	const auto refreshAllViewsTimer = _lifetime.make_state<base::Timer>([=] {
+		for (const auto &[index, account] : domain().accounts()) {
+			if (account->sessionExists()) {
+				account->session().data().caelestiaRefreshAllViews();
+			}
+		}
+	});
 	Caelestia::Config::Instance().changes(
 	) | rpl::filter([](const QString &key) {
 		static const auto kRefreshKeys = base::flat_set<QString>{
@@ -262,6 +272,8 @@ Application::Application()
 			u"name_accent"_q,
 			u"online_indicator"_q,
 			u"wide_posts"_q,
+			u"wide_bubbles"_q,
+			u"bubble_max_width"_q,
 			u"hide_reactions_private"_q,
 			u"hide_reactions_groups"_q,
 			u"hide_reactions_channels"_q,
@@ -275,17 +287,10 @@ Application::Application()
 			u"disable_colorful_replies"_q,
 			u"sticker_size"_q,
 			u"sticker_time"_q,
-			u"compact_chats"_q,
 		};
 		return kRefreshKeys.contains(key);
 	}) | rpl::on_next([=] {
-		crl::on_main(this, [=] {
-			for (const auto &[index, account] : domain().accounts()) {
-				if (account->sessionExists()) {
-					account->session().data().caelestiaRefreshAllViews();
-				}
-			}
-		});
+		refreshAllViewsTimer->callOnce(100);
 	}, _lifetime);
 	Caelestia::Config::Instance().boolChanges(
 		u"ayu_ghost_online"_q
@@ -368,19 +373,21 @@ Application::Application()
 	Caelestia::Config::Instance().boolChanges(
 		u"adaptive_chat_accent"_q
 	) | rpl::skip(1) | rpl::on_next([=](bool enabled) {
-		if (!enabled) {
-			Caelestia::ThemeManager::Instance().setAdaptiveAccentOverride(
-				std::nullopt);
-			return;
-		}
-		if (const auto window = activePrimaryWindow()) {
-			if (const auto controller = window->sessionController()) {
-				updateAdaptiveAccent(controller->activeChatCurrent());
+		crl::on_main(this, [=] {
+			if (!enabled) {
+				Caelestia::ThemeManager::Instance().setAdaptiveAccentOverride(
+					std::nullopt);
 				return;
 			}
-		}
-		Caelestia::ThemeManager::Instance().setAdaptiveAccentOverride(
-			std::nullopt);
+			if (const auto window = activePrimaryWindow()) {
+				if (const auto controller = window->sessionController()) {
+					updateAdaptiveAccent(controller->activeChatCurrent());
+					return;
+				}
+			}
+			Caelestia::ThemeManager::Instance().setAdaptiveAccentOverride(
+				std::nullopt);
+		});
 	}, _lifetime);
 	{
 		const auto ghostOnline = std::make_shared<

@@ -69,6 +69,13 @@ public:
 
 	void resolveProxyDomain(const QString &host);
 	void setGoodProxyDomain(const QString &host, const QString &ip);
+	void setProxyOverride(
+		std::optional<ProxyData::Settings> settings,
+		ProxyData proxy);
+	[[nodiscard]] bool hasProxyOverride() const;
+	[[nodiscard]] ProxyData::Settings effectiveProxySettings() const;
+	[[nodiscard]] ProxyData effectiveProxy() const;
+	[[nodiscard]] bool effectiveProxyEnabled() const;
 	void suggestMainDcId(DcId mainDcId);
 	void setMainDcId(DcId mainDcId);
 	[[nodiscard]] bool hasMainDcId() const;
@@ -305,6 +312,8 @@ private:
 	base::Timer _checkDelayedTimer;
 
 	Core::SettingsProxy &_proxySettings;
+	std::optional<ProxyData::Settings> _proxySettingsOverride;
+	ProxyData _proxyOverride;
 
 	rpl::lifetime _lifetime;
 
@@ -379,10 +388,14 @@ Instance::Private::Private(
 		_mainDcIdForced = true;
 	}
 
+	setProxyOverride(
+		fields.proxySettingsOverride,
+		std::move(fields.proxyOverride));
+
 	_proxySettings.connectionTypeChanges(
 	) | rpl::on_next([=] {
 		if (_configLoader) {
-			_configLoader->setProxyEnabled(_proxySettings.isEnabled());
+			_configLoader->setProxyEnabled(effectiveProxyEnabled());
 		}
 	}, _lifetime);
 }
@@ -444,12 +457,22 @@ void Instance::Private::applyDomainIps(
 		}
 		return true;
 	};
+	auto refreshSessions = false;
 	for (auto &proxy : _proxySettings.list()) {
 		applyToProxy(proxy);
 	}
 	auto selected = _proxySettings.selected();
 	if (applyToProxy(selected) && _proxySettings.isEnabled()) {
 		_proxySettings.setSelected(selected);
+		if (!_proxySettingsOverride) {
+			refreshSessions = true;
+		}
+	}
+	if (_proxySettingsOverride == ProxyData::Settings::Enabled
+		&& applyToProxy(_proxyOverride)) {
+		refreshSessions = true;
+	}
+	if (refreshSessions) {
 		for (const auto &[shiftedDcId, session] : _sessions) {
 			session->refreshOptions();
 		}
@@ -484,6 +507,49 @@ void Instance::Private::setGoodProxyDomain(
 		_proxySettings.setSelected(selected);
 		Core::App().refreshGlobalProxy();
 	}
+	if (_proxySettingsOverride == ProxyData::Settings::Enabled) {
+		applyToProxy(_proxyOverride);
+	}
+}
+
+void Instance::Private::setProxyOverride(
+		std::optional<ProxyData::Settings> settings,
+		ProxyData proxy) {
+	if (settings == ProxyData::Settings::Enabled && !proxy.valid()) {
+		settings = std::nullopt;
+		proxy = ProxyData();
+	} else if (settings != ProxyData::Settings::Enabled) {
+		proxy = ProxyData();
+	}
+	_proxySettingsOverride = settings;
+	_proxyOverride = std::move(proxy);
+	if (_configLoader) {
+		_configLoader->setProxyEnabled(effectiveProxyEnabled());
+	}
+}
+
+bool Instance::Private::hasProxyOverride() const {
+	return _proxySettingsOverride.has_value();
+}
+
+ProxyData::Settings Instance::Private::effectiveProxySettings() const {
+	return _proxySettingsOverride.value_or(_proxySettings.settings());
+}
+
+ProxyData Instance::Private::effectiveProxy() const {
+	if (_proxySettingsOverride) {
+		return (*_proxySettingsOverride == ProxyData::Settings::Enabled)
+			? _proxyOverride
+			: ProxyData();
+	}
+	return _proxySettings.isEnabled()
+		? _proxySettings.selected()
+		: ProxyData();
+}
+
+bool Instance::Private::effectiveProxyEnabled() const {
+	return (effectiveProxySettings() == ProxyData::Settings::Enabled)
+		&& effectiveProxy().valid();
 }
 
 void Instance::Private::suggestMainDcId(DcId mainDcId) {
@@ -536,7 +602,7 @@ void Instance::Private::requestConfig() {
 		[=](const Error &error, const Response &) {
 			return configLoadFail(error);
 		},
-		_proxySettings.isEnabled());
+		effectiveProxyEnabled());
 	_configLoader->load();
 }
 
@@ -2042,6 +2108,28 @@ void Instance::resolveProxyDomain(const QString &host) {
 
 void Instance::setGoodProxyDomain(const QString &host, const QString &ip) {
 	_private->setGoodProxyDomain(host, ip);
+}
+
+void Instance::setProxyOverride(
+		std::optional<ProxyData::Settings> settings,
+		ProxyData proxy) {
+	_private->setProxyOverride(settings, std::move(proxy));
+}
+
+bool Instance::hasProxyOverride() const {
+	return _private->hasProxyOverride();
+}
+
+ProxyData::Settings Instance::effectiveProxySettings() const {
+	return _private->effectiveProxySettings();
+}
+
+ProxyData Instance::effectiveProxy() const {
+	return _private->effectiveProxy();
+}
+
+bool Instance::effectiveProxyEnabled() const {
+	return _private->effectiveProxyEnabled();
 }
 
 void Instance::suggestMainDcId(DcId mainDcId) {

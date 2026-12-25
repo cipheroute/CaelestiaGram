@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <mutex>
 
 namespace Caelestia {
@@ -40,6 +41,8 @@ constexpr auto kSaveDelay = crl::time(300);
 		{ u"name_accent"_q, false },
 		{ u"disable_colorful_replies"_q, false },
 		{ u"wide_posts"_q, false },
+		{ u"wide_bubbles"_q, false },
+		{ u"bubble_max_width"_q, 0 },
 		{ u"hide_stories"_q, false },
 		{ u"hide_status"_q, false },
 		{ u"sender_mini_avatars"_q, false },
@@ -157,6 +160,9 @@ constexpr auto kSaveDelay = crl::time(300);
 		{ u"sticker_size"_q, 14 },
 		{ u"sticker_time"_q, 0 },
 		{ u"unlimited_recent_stickers"_q, true },
+		{ u"faved_stickers_limit"_q, 0 },
+		{ u"recent_stickers_limit"_q, 200 },
+		{ u"profile_gifts_style"_q, 1 },
 		{ u"profile_music_cover"_q, true },
 		{ u"whisper_command"_q, QString() },
 
@@ -178,6 +184,8 @@ constexpr auto kSaveDelay = crl::time(300);
 		{ u"disable_notification_delay"_q, false },
 		{ u"notify_sound"_q, QString() },
 		{ u"ipc_status_export"_q, true },
+		{ u"max_accounts"_q, 10 },
+		{ u"account_proxies_json"_q, QString() },
 
 		// Wave 4 additions
 		{ u"mono_font_family"_q, QString() },
@@ -779,9 +787,41 @@ void SetKeepLocallyFor(uint64 peerId, bool value) {
 }
 
 int RecentStickersLimit(int serverLimit) {
-	return Bool(u"unlimited_recent_stickers"_q, true)
-		? std::max(serverLimit, 200)
-		: serverLimit;
+	const auto configured = Int(u"recent_stickers_limit"_q, 200);
+	if (configured < 0) {
+		return std::numeric_limits<int>::max();
+	} else if (configured == 0) {
+		return serverLimit;
+	}
+	return std::max(serverLimit, configured);
+}
+
+int RecentStickersDisplayLimit(int defaultDisplayLimit) {
+	const auto configured = Int(u"recent_stickers_limit"_q, 200);
+	if (configured < 0) {
+		return std::numeric_limits<int>::max();
+	} else if (configured == 0) {
+		return defaultDisplayLimit;
+	}
+	return configured;
+}
+
+bool IsRecentStickersExpanded() {
+	return Int(u"recent_stickers_limit"_q, 200) != 0;
+}
+
+int FavedStickersLimit(int serverLimit) {
+	const auto configured = Int(u"faved_stickers_limit"_q, 0);
+	if (configured < 0) {
+		return std::numeric_limits<int>::max();
+	} else if (configured == 0) {
+		return serverLimit;
+	}
+	return std::max(serverLimit, configured);
+}
+
+bool IsFavedStickersExpanded() {
+	return Int(u"faved_stickers_limit"_q, 0) != 0;
 }
 
 PhoneMode SelfPhoneMode() {

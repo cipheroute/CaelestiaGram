@@ -7,7 +7,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_media_grouped.h"
 
-#include "caelestia/caelestia_config.h"
 #include "data/data_document.h"
 #include "data/data_media_types.h"
 #include "data/data_session.h"
@@ -215,13 +214,9 @@ QSize GroupedMedia::countOptimalSize() {
 }
 
 QSize GroupedMedia::countCurrentSize(int newWidth) {
-	const auto item = _parent->data();
-	const auto widePost = Caelestia::Bool(u"wide_posts"_q)
-		&& item->isPost()
-		&& item->history()->peer->isBroadcast()
-		&& !_parent->hasOutLayout();
+	const auto wideMedia = Message::IsCaelestiaWideElement(_parent);
 	const auto hostedInstantView = (_mode == Mode::Grid)
-		&& (IsHostedInstantViewMedia(_parent) || widePost);
+		&& (IsHostedInstantViewMedia(_parent) || wideMedia);
 	if (!hostedInstantView) {
 		accumulate_min(newWidth, maxWidth());
 	}

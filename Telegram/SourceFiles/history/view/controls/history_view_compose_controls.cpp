@@ -2389,8 +2389,7 @@ void ComposeControls::offerRichPaste(not_null<const QMimeData*> data) {
 	const auto session = &_show->session();
 	if (!_history
 		|| !_pasteToastParent
-		|| !canShowRichEditor()
-		|| isEditingMessage()) {
+		|| !canShowRichEditor()) {
 		return;
 	}
 	const auto decision = ChatHelpers::MimeDataRichPasteOffer(
@@ -2412,9 +2411,10 @@ void ComposeControls::offerRichPaste(not_null<const QMimeData*> data) {
 	crl::on_main(_wrap.get(), [=] {
 		const auto now = _field->getTextWithTags();
 		const auto parent = _pasteToastParent.data();
-		if ((now == was)
-			|| !parent
-			|| !_richPasteOfferThrottle.take()) {
+		if (!parent
+			|| ((now == was)
+				&& (position == anchor)
+				&& !copy->text().isEmpty())) {
 			return;
 		}
 		ChatHelpers::ShowRichPasteToast({
@@ -2439,13 +2439,12 @@ void ComposeControls::offerRichPaste(not_null<const QMimeData*> data) {
 					return;
 				}
 				if (unchanged) {
-					_field->setTextWithTags(was);
-					auto cursor = _field->textCursor();
-					cursor.setPosition(anchor);
-					if (position != anchor) {
-						cursor.setPosition(position, QTextCursor::KeepAnchor);
-					}
-					_field->setTextCursor(cursor);
+					_field->setTextWithTags(ChatHelpers::TextWithTagsReplaced(
+						was,
+						textFrom,
+						textTill,
+						{}));
+					_field->setCursorPosition(from);
 				}
 				showRichEditorWithPaste(copy);
 			}),
@@ -4897,7 +4896,8 @@ void ComposeControls::showRichEditor() {
 				getTextWithAppliedMarkdown(),
 				crl::guard(_wrap.get(), [=] {
 					cancelEditMessage();
-				}));
+				}),
+				_pendingRichPaste);
 		}
 		return;
 	}
@@ -5064,6 +5064,14 @@ void ComposeControls::fireSendTextAsFile(
 bool ComposeControls::checkLargeTextPaste(
 		not_null<const QMimeData*> data,
 		Ui::InputField::MimeAction action) {
+	if (canShowRichEditor()) {
+		const auto offer = ChatHelpers::MimeDataRichPasteOffer(
+			&session(),
+			data);
+		if (offer && (offer->offer == ChatHelpers::RichPasteOffer::Editor)) {
+			return false;
+		}
+	}
 	const auto result = Ui::CheckLargeTextPaste(&session(), _field, data);
 	if (!result.exceeds) {
 		return false;
@@ -5551,7 +5559,7 @@ bool ComposeControls::canShowRichEditor() const {
 		&& (isEditingMessage()
 			|| Data::CanSendTexts(_history->peer, !_topicRootId))
 		&& (composeEligible || isEditingMessage())
-		&& !textExceedsMaxSize()
+		&& (!textExceedsMaxSize() || isEditingMessage())
 		&& !(media && !media->webpage())
 		&& Iv::Editor::CanAuthorRichMessages(&_show->session());
 }

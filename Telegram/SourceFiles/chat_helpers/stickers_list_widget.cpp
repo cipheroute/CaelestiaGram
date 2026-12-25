@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "caelestia/caelestia_config.h"
 
+#include <limits>
+
 #include "api/api_premium.h"
 #include "api/api_toggling_media.h" // Api::ToggleFavedSticker
 #include "apiwrap.h"
@@ -369,6 +371,13 @@ StickersListWidget::StickersListWidget(
 			: Data::StickersType::Stickers
 		) | rpl::on_next([=] {
 			refreshRecent();
+		}, lifetime());
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return (key == u"recent_stickers_limit"_q)
+				|| (key == u"faved_stickers_limit"_q);
+		}) | rpl::on_next([=] {
+			refreshStickers();
 		}, lifetime());
 	}
 
@@ -3815,9 +3824,10 @@ auto StickersListWidget::collectRecentStickers() -> std::vector<Sticker> {
 	_custom.reserve(cloudCount + recent.size() + customCount);
 
 	auto add = [&](not_null<DocumentData*> document, bool custom) {
-		if (result.size() >= kRecentDisplayLimit
-			&& !OptionUnlimitedRecentStickers.value()
-			&& !Caelestia::Bool(u"unlimited_recent_stickers"_q)) {
+		const auto recentLimit = OptionUnlimitedRecentStickers.value()
+			? std::numeric_limits<int>::max()
+			: Caelestia::RecentStickersDisplayLimit(kRecentDisplayLimit);
+		if (int(result.size()) >= recentLimit) {
 			return;
 		}
 		const auto i = ranges::find(result, document, &Sticker::document);

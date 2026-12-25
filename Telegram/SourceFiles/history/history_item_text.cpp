@@ -571,7 +571,8 @@ TextForMimeData HistoryItemText(not_null<HistoryItem*> item) {
 }
 
 Iv::RichPageBlocksSlice HistoryItemRichBlocks(not_null<HistoryItem*> item) {
-	const auto page = item->richPage();
+	const auto full = item->fullRichPage();
+	const auto page = full ? full : item->richPage();
 	return page
 		? Iv::RichPageBlocksSlice{ .blocks = page->blocks, .rtl = page->rtl }
 		: Iv::RichPageBlocksSlice();

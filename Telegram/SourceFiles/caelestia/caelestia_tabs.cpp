@@ -199,8 +199,9 @@ void ChatTabBar::toggleShown(bool shown, anim::type animated) {
 		&& (animated == anim::type::normal || _currentHeight == targetHeight)) {
 		return;
 	}
+	const auto wasShown = _shown;
 	_shown = shown;
-	if (animated == anim::type::instant) {
+	if (animated == anim::type::instant || anim::Disabled()) {
 		_a_shown.stop();
 		if (_currentHeight != targetHeight) {
 			_currentHeight = targetHeight;
@@ -210,12 +211,14 @@ void ChatTabBar::toggleShown(bool shown, anim::type animated) {
 		update();
 		return;
 	}
-	const auto from = std::clamp(
-		float64(_currentHeight) / float64(std::max(1, fullH)),
-		0.0,
-		1.0);
+	const auto from = _a_shown.animating()
+		? std::clamp(_a_shown.value(wasShown ? 1.0 : 0.0), 0.0, 1.0)
+		: std::clamp(
+			float64(_currentHeight) / float64(std::max(1, fullH)),
+			0.0,
+			1.0);
 	const auto to = _shown ? 1.0 : 0.0;
-	if (from == to) {
+	if (std::abs(from - to) < 0.001) {
 		_a_shown.stop();
 		if (_currentHeight != targetHeight) {
 			_currentHeight = targetHeight;
@@ -228,9 +231,15 @@ void ChatTabBar::toggleShown(bool shown, anim::type animated) {
 	if (_shown) {
 		setVisible(true);
 	}
+	const auto duration = _shown
+		? std::max<crl::time>(st::slideWrapDuration, 240)
+		: std::max<crl::time>(st::slideWrapDuration, 190);
+	const auto curve = _shown
+		? anim::transition(anim::expressiveSpatial)
+		: anim::transition(anim::expressiveEffects);
 	_a_shown.start(
 		[=] {
-			const auto progress = _a_shown.value(to);
+			const auto progress = std::clamp(_a_shown.value(to), 0.0, 1.0);
 			const auto nextHeight = anim::interpolate(0, fullH, progress);
 			if (_currentHeight != nextHeight) {
 				_currentHeight = nextHeight;
@@ -243,8 +252,8 @@ void ChatTabBar::toggleShown(bool shown, anim::type animated) {
 		},
 		from,
 		to,
-		st::slideWrapDuration,
-		anim::sineInOut);
+		duration,
+		curve);
 }
 
 rpl::producer<> ChatTabBar::heightChanges() const {
@@ -553,7 +562,9 @@ void ChatTabBar::paintEvent(QPaintEvent *e) {
 					float64(style::ConvertScale(17)),
 					maxR);
 				const auto &theme = ThemeManager::Instance();
-				const auto dark = theme.currentScheme().dark;
+				const auto dark = theme.liveSchemeSync()
+					? theme.currentScheme().dark
+					: (st::windowBg->c.lightnessF() < 0.5);
 				auto border = (edgeStyle == 0)
 					? QColor(0, 0, 0, dark ? 18 : 12)
 					: theme.outlineVariantColor();

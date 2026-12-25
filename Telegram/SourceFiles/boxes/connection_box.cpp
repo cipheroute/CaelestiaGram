@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qthelp_url.h"
 #include "base/weak_ptr.h"
 #include "boxes/abstract_box.h" // Ui::show().
+#include "caelestia/caelestia_account_proxy.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/local_url_handlers.h"
@@ -28,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/localstorage.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/peer_qr_box.h"
+#include "ui/boxes/single_choice_box.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/radial_animation.h"
 #include "ui/effects/round_checkbox.h"
@@ -1420,6 +1422,21 @@ void ProxiesBox::setupContent() {
 			tr::lng_proxy_auto_switch_about(tr::now),
 			st::boxDividerLabel),
 		st::proxyAboutPadding);
+
+	Ui::AddSkip(inner, st::proxyRowPadding.top());
+	Ui::AddDivider(inner);
+	Ui::AddSkip(inner, st::proxyRowPadding.top());
+	const auto accountProxyButton = Settings::AddButtonWithLabel(
+		inner,
+		rpl::single(Caelestia::IsRussianUi()
+			? u"Прокси для текущего аккаунта"_q
+			: u"Current account proxy"_q),
+		_controller->accountProxyLabelValue(),
+		st::settingsButtonNoIcon);
+	accountProxyButton->setClickedCallback([=] {
+		getDelegate()->show(_controller->editAccountProxyBox());
+	});
+	Ui::AddSkip(inner, st::proxyRowPadding.top());
 
 	_about = inner->add(
 		object_ptr<Ui::DividerLabel>(
@@ -2843,6 +2860,115 @@ object_ptr<Ui::BoxContent> ProxiesBoxController::addNewItemBox() {
 		}
 	}, [=](const ProxyData &proxy) {
 		share(proxy);
+	});
+}
+
+QString ProxiesBoxController::accountProxyLabel() const {
+	const auto entry = Caelestia::AccountProxy::Load(
+		_account->proxyAccountUserId(),
+		_account->index());
+	return Caelestia::AccountProxy::EntryShortLabel(entry);
+}
+
+rpl::producer<QString> ProxiesBoxController::accountProxyLabelValue() const {
+	const auto weak = base::make_weak(_account);
+	return rpl::single(rpl::empty) | rpl::then(
+		Caelestia::Config::Instance().changes(
+		) | rpl::filter([](const QString &key) {
+			return key == QString::fromLatin1(
+				Caelestia::AccountProxy::kConfigKey);
+		}) | rpl::to_empty
+	) | rpl::map([=] {
+		const auto strong = weak.get();
+		if (!strong) {
+			return QString();
+		}
+		const auto entry = Caelestia::AccountProxy::Load(
+			strong->proxyAccountUserId(),
+			strong->index());
+		return Caelestia::AccountProxy::EntryShortLabel(entry);
+	});
+}
+
+object_ptr<Ui::BoxContent> ProxiesBoxController::editAccountProxyBox() {
+	const auto weak = base::make_weak(_account);
+	return Box([=](not_null<Ui::GenericBox*> box) {
+		const auto strong = weak.get();
+		if (!strong) {
+			box->closeBox();
+			return;
+		}
+		const auto userId = strong->proxyAccountUserId();
+		const auto slotIndex = strong->index();
+		const auto current = Caelestia::AccountProxy::Load(
+			userId,
+			slotIndex);
+		const auto ru = Caelestia::IsRussianUi();
+
+		auto options = std::vector<QString>();
+		auto proxies = std::vector<ProxyData>();
+		options.push_back(ru
+			? u"Как глобальный (по умолчанию)"_q
+			: u"Follow global (default)"_q);
+		options.push_back(ru
+			? u"Без прокси (напрямую)"_q
+			: u"Direct (no proxy)"_q);
+
+		auto initialSelection = (current.mode
+				== Caelestia::AccountProxy::Mode::Disabled)
+			? 1
+			: 0;
+		auto matchedCustom = false;
+		for (const auto &proxy : Core::App().settings().proxy().list()) {
+			if (!proxy.valid()) {
+				continue;
+			}
+			proxies.push_back(proxy);
+			options.push_back(Caelestia::AccountProxy::ProxySummary(proxy));
+			if (current.mode == Caelestia::AccountProxy::Mode::Custom
+				&& current.proxy == proxy) {
+				initialSelection = int(options.size()) - 1;
+				matchedCustom = true;
+			}
+		}
+		if (current.mode == Caelestia::AccountProxy::Mode::Custom
+			&& current.proxy.valid()
+			&& !matchedCustom) {
+			proxies.push_back(current.proxy);
+			options.push_back(
+				Caelestia::AccountProxy::ProxySummary(current.proxy));
+			initialSelection = int(options.size()) - 1;
+		}
+
+		SingleChoiceBox(box, {
+			.title = rpl::single(ru
+				? u"Прокси для текущего аккаунта"_q
+				: u"Current account proxy"_q),
+			.options = options,
+			.initialSelection = initialSelection,
+			.callback = [=, proxies = std::move(proxies)](int index) {
+				const auto account = weak.get();
+				if (!account) {
+					return;
+				}
+				using Entry = Caelestia::AccountProxy::Entry;
+				using Mode = Caelestia::AccountProxy::Mode;
+				auto next = Entry();
+				if (index == 1) {
+					next.mode = Mode::Disabled;
+				} else if (index >= 2
+					&& (index - 2) < int(proxies.size())) {
+					next.mode = Mode::Custom;
+					next.proxy = proxies[index - 2];
+				} else {
+					next.mode = Mode::Global;
+				}
+				Caelestia::AccountProxy::Save(
+					account->proxyAccountUserId(),
+					account->index(),
+					next);
+			},
+		});
 	});
 }
 

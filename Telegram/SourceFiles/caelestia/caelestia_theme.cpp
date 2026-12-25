@@ -15,6 +15,7 @@ This file is part of CaelestiaGram.
 #include "window/themes/window_theme.h"
 
 #include <QtCore/QChildEvent>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QEvent>
@@ -45,6 +46,9 @@ namespace Caelestia {
 namespace {
 
 constexpr auto kDebounceMs = crl::time(60);
+constexpr auto kSaveConfigDebounceMs = crl::time(120);
+constexpr auto kLiveSyncDeferMs = crl::time(32);
+constexpr auto kAdaptiveApplyDeferMs = crl::time(30);
 
 #ifdef Q_OS_LINUX
 [[nodiscard]] QPainterPath ParseIconSvgPath(const QString &d) {
@@ -500,6 +504,21 @@ struct ThemeManager::Impl {
 		if (owner->liveSchemeSync()) {
 			owner->reloadSchemeNow();
 		}
+	})
+	, saveConfigTimer([this] {
+		flushConfig();
+	})
+	, liveSyncTimer([owner, this] {
+		if (liveSchemeSync) {
+			owner->reloadSchemeNow();
+		}
+		scheme.force_assign(scheme.current());
+		scheduleLayoutChange();
+	})
+	, adaptiveApplyTimer([this] {
+		if (liveSchemeSync) {
+			applyPalette();
+		}
 	}) {
 	}
 
@@ -533,6 +552,11 @@ struct ThemeManager::Impl {
 	QString watchedParentDir;
 	QFileSystemWatcher watcher;
 	base::Timer reloadTimer;
+	mutable base::Timer saveConfigTimer;
+	base::Timer liveSyncTimer;
+	base::Timer adaptiveApplyTimer;
+	mutable bool saveConfigPending = false;
+	bool layoutChangePending = false;
 	int parseRetries = 0;
 	QByteArray lastSchemeBytes;
 	QDateTime lastSchemeMtime;
@@ -552,6 +576,9 @@ struct ThemeManager::Impl {
 
 	void loadConfig();
 	void saveConfig() const;
+	void scheduleSaveConfig() const;
+	void flushConfig() const;
+	void scheduleLayoutChange();
 	void ensureWatcherPaths(bool reattachFile = false);
 	ParseResult parseSchemeFile();
 	[[nodiscard]] Md3Tokens effectiveTokens() const;
@@ -610,6 +637,31 @@ void ThemeManager::Impl::saveConfig() const {
 	}
 	file.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
 	file.commit();
+}
+
+void ThemeManager::Impl::scheduleSaveConfig() const {
+	saveConfigPending = true;
+	saveConfigTimer.callOnce(kSaveConfigDebounceMs);
+}
+
+void ThemeManager::Impl::flushConfig() const {
+	saveConfigTimer.cancel();
+	if (!saveConfigPending) {
+		return;
+	}
+	saveConfigPending = false;
+	saveConfig();
+}
+
+void ThemeManager::Impl::scheduleLayoutChange() {
+	if (layoutChangePending) {
+		return;
+	}
+	layoutChangePending = true;
+	InvokeQueued(&watcher, [this] {
+		layoutChangePending = false;
+		layoutChanges.fire({});
+	});
 }
 
 void ThemeManager::Impl::ensureWatcherPaths(bool reattachFile) {
@@ -883,6 +935,12 @@ void ThemeManager::Impl::applyPalette() const {
 		+ '|' + QByteArray::number(quint32(t.primary.rgba()), 16)
 		+ '|' + lastSchemeBytes;
 	if (cachedPalette && cachedPaletteKey == key) {
+		if (hasAppliedPalette
+			&& st::windowBg->c == t.surface
+			&& st::windowBgActive->c == t.primary
+			&& Window::Theme::IsNightMode() == dark) {
+			return;
+		}
 		Window::Theme::SetNightModeValue(dark);
 		style::main_palette::apply(*cachedPalette);
 		if (const auto background = Window::Theme::Background()) {
@@ -1775,10 +1833,12 @@ ThemeManager &ThemeManager::Instance() {
 
 ThemeManager::ThemeManager() : _impl(std::make_unique<Impl>(this)) {
 	_impl->loadConfig();
-	anim::SetExpressiveEnabled(_impl->expressiveMotion);
+	anim::SetExpressiveMotionEnabled(_impl->expressiveMotion);
 }
 
-ThemeManager::~ThemeManager() = default;
+ThemeManager::~ThemeManager() {
+	_impl->flushConfig();
+}
 
 void ThemeManager::start() {
 	if (_impl->started) {
@@ -1788,7 +1848,15 @@ void ThemeManager::start() {
 	if (!_impl->configLoaded) {
 		_impl->loadConfig();
 	}
-	anim::SetExpressiveEnabled(_impl->expressiveMotion);
+	anim::SetExpressiveMotionEnabled(_impl->expressiveMotion);
+
+	if (const auto app = QCoreApplication::instance()) {
+		QObject::connect(
+			app,
+			&QCoreApplication::aboutToQuit,
+			&_impl->watcher,
+			[this] { _impl->flushConfig(); });
+	}
 
 	_impl->schemePath = ResolveSchemePath();
 	_impl->ensureWatcherPaths();
@@ -1872,7 +1940,9 @@ void ThemeManager::setAdaptiveAccentOverride(std::optional<QColor> seed) {
 		return;
 	}
 	_impl->adaptiveAccentOverride = seed;
-	applyNow();
+	if (_impl->liveSchemeSync) {
+		_impl->adaptiveApplyTimer.callOnce(kAdaptiveApplyDeferMs);
+	}
 }
 
 SchemeInfo ThemeManager::currentScheme() const {
@@ -1892,12 +1962,8 @@ void ThemeManager::setLiveSchemeSync(bool enabled) {
 		return;
 	}
 	_impl->liveSchemeSync = enabled;
-	_impl->saveConfig();
-	if (enabled) {
-		reloadSchemeNow();
-	}
-	_impl->scheme.force_assign(_impl->scheme.current());
-	_impl->layoutChanges.fire({});
+	_impl->scheduleSaveConfig();
+	_impl->liveSyncTimer.callOnce(kLiveSyncDeferMs);
 }
 
 bool ThemeManager::floatingPanels() const {
@@ -1909,8 +1975,8 @@ void ThemeManager::setFloatingPanels(bool enabled) {
 		return;
 	}
 	_impl->floatingPanels = enabled;
-	_impl->saveConfig();
-	_impl->layoutChanges.fire({});
+	_impl->scheduleSaveConfig();
+	_impl->scheduleLayoutChange();
 }
 
 bool ThemeManager::cleanChatSurface() const {
@@ -1922,8 +1988,8 @@ void ThemeManager::setCleanChatSurface(bool enabled) {
 		return;
 	}
 	_impl->cleanChatSurface = enabled;
-	_impl->saveConfig();
-	_impl->layoutChanges.fire({});
+	_impl->scheduleSaveConfig();
+	_impl->scheduleLayoutChange();
 }
 
 bool ThemeManager::pillComposer() const {
@@ -1935,8 +2001,8 @@ void ThemeManager::setPillComposer(bool enabled) {
 		return;
 	}
 	_impl->pillComposer = enabled;
-	_impl->saveConfig();
-	_impl->layoutChanges.fire({});
+	_impl->scheduleSaveConfig();
+	_impl->scheduleLayoutChange();
 }
 
 bool ThemeManager::expressiveBubbles() const {
@@ -1948,8 +2014,8 @@ void ThemeManager::setExpressiveBubbles(bool enabled) {
 		return;
 	}
 	_impl->expressiveBubbles = enabled;
-	_impl->saveConfig();
-	_impl->layoutChanges.fire({});
+	_impl->scheduleSaveConfig();
+	_impl->scheduleLayoutChange();
 }
 
 bool ThemeManager::expressiveMotion() const {
@@ -1961,9 +2027,8 @@ void ThemeManager::setExpressiveMotion(bool enabled) {
 		return;
 	}
 	_impl->expressiveMotion = enabled;
-	anim::SetExpressiveEnabled(enabled);
-	_impl->saveConfig();
-	_impl->layoutChanges.fire({});
+	anim::SetExpressiveMotionEnabled(enabled);
+	_impl->scheduleSaveConfig();
 }
 
 bool ThemeManager::pillDialogs() const {
@@ -1975,8 +2040,8 @@ void ThemeManager::setPillDialogs(bool enabled) {
 		return;
 	}
 	_impl->pillDialogs = enabled;
-	_impl->saveConfig();
-	_impl->layoutChanges.fire({});
+	_impl->scheduleSaveConfig();
+	_impl->scheduleLayoutChange();
 }
 
 void ThemeManager::setCaelestiaSettingsOpen(bool open) {
@@ -2215,7 +2280,7 @@ struct HostShadowState {
 	bool cacheDark = false;
 	std::vector<ActiveCardRect> cacheCards;
 	QRegion lastMask;
-	Fn<void()> syncMask;
+	Fn<bool()> syncMask;
 };
 
 [[nodiscard]] base::flat_map<QWidget*, HostShadowState*> &HostShadowStates() {
@@ -2276,9 +2341,9 @@ struct HostShadowState {
 			HostShadowStates().erase(host);
 		});
 
-		const auto updateHostMask = [host, overlay, state] {
+		const auto updateHostMask = [host, overlay, state]() -> bool {
 			if (!overlay->isVisible() || overlay->size().isEmpty()) {
-				return;
+				return false;
 			}
 			const auto activeCards = CollectActiveCards(host, state);
 			QRegion mask(overlay->rect());
@@ -2297,7 +2362,9 @@ struct HostShadowState {
 			if (mask != state->lastMask) {
 				state->lastMask = mask;
 				overlay->setMask(mask);
+				return true;
 			}
+			return false;
 		};
 		state->syncMask = updateHostMask;
 
@@ -2305,15 +2372,27 @@ struct HostShadowState {
 			const auto active = ThemeManager::Instance().floatingPanels()
 				&& (Caelestia::PanelEdgeStyle() == 0);
 			const auto targetRect = host->rect();
-			if (overlay->geometry() != targetRect) {
+			const auto geometryChanged = (overlay->geometry() != targetRect);
+			if (geometryChanged) {
 				overlay->setGeometry(targetRect);
 			}
-			if (overlay->isVisible() != active) {
+			const auto visibilityChanged = (overlay->isVisible() != active);
+			if (visibilityChanged) {
 				overlay->setVisible(active);
 			}
 			if (active) {
-				updateHostMask();
-				overlay->update();
+				const auto maskChanged = updateHostMask();
+				const auto &theme = ThemeManager::Instance();
+				const auto dark = theme.liveSchemeSync()
+					? theme.currentScheme().dark
+					: IsDarkColor(theme.surfaceColor());
+				if (visibilityChanged
+					|| geometryChanged
+					|| maskChanged
+					|| state->cache.isNull()
+					|| state->cacheDark != dark) {
+					overlay->update();
+				}
 			}
 		};
 
@@ -2388,10 +2467,11 @@ struct HostShadowState {
 				pm.fill(Qt::transparent);
 
 				QPainterPath outsideClip;
-				outsideClip.setFillRule(Qt::OddEvenFill);
 				outsideClip.addRect(QRectF(overlay->rect()));
 				for (const auto &c : activeCards) {
-					outsideClip.addRoundedRect(c.rect, c.radius, c.radius);
+					QPainterPath cardPath;
+					cardPath.addRoundedRect(c.rect, c.radius, c.radius);
+					outsideClip = outsideClip.subtracted(cardPath);
 				}
 				QPainter pmPainter(&pm);
 				PainterHighQualityEnabler hq(pmPainter);
@@ -2487,7 +2567,7 @@ void AttachCardOverlay(
 		, _cache(cache) {
 		}
 
-		void sync() {
+		void sync(bool forceRaise = false, bool parentMoved = false) {
 			if (_syncing) {
 				return;
 			}
@@ -2498,7 +2578,8 @@ void AttachCardOverlay(
 				&& (!_insetDp.isNull() || _parent->y() > 0);
 			const auto visibilityChanged = (_overlay->isVisible() != active);
 			const auto targetRect = _parent->rect();
-			if (_overlay->geometry() != targetRect) {
+			const auto geometryChanged = (_overlay->geometry() != targetRect);
+			if (geometryChanged) {
 				_overlay->setGeometry(targetRect);
 			}
 			if (visibilityChanged) {
@@ -2514,6 +2595,7 @@ void AttachCardOverlay(
 					}
 				}
 			}
+			auto maskChanged = false;
 			if (active) {
 				const auto inset = QMargins(
 					style::ConvertScale(_insetDp.left()),
@@ -2541,20 +2623,41 @@ void AttachCardOverlay(
 				if (mask != _cache->lastMask) {
 					_cache->lastMask = mask;
 					_overlay->setMask(mask);
+					maskChanged = true;
 				}
-				_overlay->raise();
-				_overlay->update();
+				if (forceRaise || visibilityChanged || geometryChanged) {
+					_overlay->raise();
+				}
+				const auto &theme = ThemeManager::Instance();
+				const auto surface = theme.surfaceColor();
+				const auto outline = theme.outlineVariantColor();
+				const auto edgeStyle = Caelestia::PanelEdgeStyle();
+				const auto dark = theme.liveSchemeSync()
+					? theme.currentScheme().dark
+					: IsDarkColor(surface);
+				const auto visualChanged = _cache->cache.isNull()
+					|| _cache->size != _overlay->size()
+					|| _cache->surface != surface
+					|| _cache->outline != outline
+					|| _cache->edgeStyle != edgeStyle
+					|| _cache->dark != dark;
+				if (visibilityChanged || geometryChanged || maskChanged || visualChanged) {
+					_overlay->update();
+				}
 			}
 			if (_hostShadow) {
+				auto hostMaskChanged = false;
 				if (const auto host = _parent->parentWidget()) {
 					auto &states = HostShadowStates();
 					if (const auto it = states.find(host); it != states.end()) {
 						if (it->second->syncMask) {
-							it->second->syncMask();
+							hostMaskChanged = it->second->syncMask();
 						}
 					}
 				}
-				_hostShadow->update();
+				if (visibilityChanged || geometryChanged || parentMoved || hostMaskChanged) {
+					_hostShadow->update();
+				}
 			}
 		}
 
@@ -2563,16 +2666,20 @@ void AttachCardOverlay(
 			if (watched == _parent) {
 				switch (event->type()) {
 				case QEvent::Show:
+					sync(true);
+					break;
+				case QEvent::Move:
+					sync(false, true);
+					break;
 				case QEvent::Hide:
 				case QEvent::Resize:
-				case QEvent::Move:
 					sync();
 					break;
 				case QEvent::ChildAdded:
 					if (!_syncing
 						&& static_cast<QChildEvent*>(event)->child()
 							!= _overlay.get()) {
-						sync();
+						sync(true);
 					}
 					break;
 				default:
@@ -2712,7 +2819,7 @@ void AttachCardOverlay(
 				clip.height() * dpr));
 	}, overlay->lifetime());
 
-	filter->sync();
+	filter->sync(true);
 }
 
 } // namespace Caelestia

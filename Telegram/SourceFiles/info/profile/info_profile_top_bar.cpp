@@ -57,6 +57,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/info_profile_badge.h"
 #include "info/profile/info_profile_birthday_effect.h"
 #include "info/profile/info_profile_cover.h" // LargeCustomEmojiMargins
+#include "caelestia/caelestia_config.h"
+#include "info/profile/info_profile_gifts_ios.h"
 #include "info/profile/info_profile_pills.h"
 #include "info/profile/info_profile_status_label.h"
 #include "info/profile/info_profile_top_bar_action_button.h"
@@ -92,7 +94,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/buttons.h"
-#include "ui/widgets/glare_tooltip.h"
 #include "ui/widgets/horizontal_fit_container.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/marquee_label.h"
@@ -103,6 +104,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/color_contrast.h"
 #include "ui/empty_userpic.h"
 #include "ui/painter.h"
+#include "ui/power_saving.h"
 #include "ui/rect.h"
 #include "ui/top_background_gradient.h"
 #include "ui/ui_utility.h"
@@ -162,7 +164,6 @@ private:
 
 constexpr auto kWaitBeforeGiftBadge = crl::time(1000);
 constexpr auto kGiftBadgeGlares = 3;
-constexpr auto kMinPatternRadius = 8;
 constexpr auto kStoryOutlineFadeEnd = 0.4;
 constexpr auto kStoryOutlineFadeRange = 1. - kStoryOutlineFadeEnd;
 constexpr auto kSwapMoveAmplitude = 0.3;
@@ -371,54 +372,17 @@ struct PatternColors {
 
 [[nodiscard]] std::vector<AnimatedPatternPoint> GenerateAnimatedPattern(
 		const QRect &userpicRect) {
+	const auto generated = IosGifts::GenerateIosCoverPattern(userpicRect);
 	auto points = std::vector<TopBar::AnimatedPatternPoint>();
-	points.reserve(18); // 6 + 6 + 4 + 2.
-	const auto ax = float64(userpicRect.x());
-	const auto ay = float64(userpicRect.y());
-	const auto aw = float64(userpicRect.width());
-	const auto ah = float64(userpicRect.height());
-	const auto acx = ax + aw / 2.;
-	const auto acy = ay + ah / 2.;
-
-	constexpr auto kPaddingScale = 0.8;
-
-	const auto padding24 = style::ConvertFloatScale(24. * kPaddingScale);
-	const auto padding16 = style::ConvertFloatScale(16. * kPaddingScale);
-	const auto padding8 = style::ConvertFloatScale(8. * kPaddingScale);
-	const auto padding12 = style::ConvertFloatScale(12. * kPaddingScale);
-	const auto padding48 = style::ConvertFloatScale(48. * kPaddingScale);
-	const auto padding96 = style::ConvertFloatScale(96. * kPaddingScale);
-	static const auto kCos120 = std::cos(M_PI * 120. / 180.);
-	static const auto kCos160 = std::cos(M_PI * 160. / 180.);
-	const auto r48Cos120 = (padding48 + aw / 2.) * kCos120;
-	const auto r16Cos160 = (padding16 + ah / 2.) * kCos160;
-
-	// First ring.
-	points.push_back({ { acx, ay - padding24 }, 20, 0.02, 0.42 });
-	points.push_back({ { acx, ay + ah + padding24 }, 20, 0.00, 0.32 });
-	points.push_back({ { ax - padding16, acy - ah / 4 - padding8 }, 23, 0.00, 0.40 });
-	points.push_back({ { ax + aw + padding16, acy - ah / 4 - padding8 }, 18, 0.00, 0.40 });
-	points.push_back({ { ax - padding16, acy + ah / 4 + padding8 }, 24, 0.00, 0.40 });
-	points.push_back({ { ax + aw + padding16 - 4, acy + ah / 4 + padding8 }, 24, 0.00, 0.40 });
-
-	// Second ring.
-	points.push_back({ { ax - padding48, acy }, 19, 0.14, 0.60 });
-	points.push_back({ { ax + aw + padding48, acy }, 19, 0.16, 0.64 });
-	points.push_back({ { acx + r48Cos120, ay - padding48 + padding12 }, 17, 0.14, 0.70 });
-	points.push_back({ { acx - r48Cos120, ay - padding48 + padding12 }, 17, 0.14, 0.90 });
-	points.push_back({ { acx + r48Cos120, ay + ah + padding48 - padding12 }, 20, 0.20, 0.75 });
-	points.push_back({ { acx - r48Cos120, ay + ah + padding48 - padding12 }, 20, 0.20, 0.85 });
-
-	// Third ring.
-	points.push_back({ { ax - padding48 - padding8, acy + r16Cos160 }, 20, 0.09, 0.45 });
-	points.push_back({ { ax + aw + padding48 + padding8, acy + r16Cos160 }, 19, 0.09, 0.45 });
-	points.push_back({ { ax - padding48 - padding8, acy - r16Cos160 }, 21, 0.09, 0.45 });
-	points.push_back({ { ax + aw + padding48 + padding8, acy - r16Cos160 }, 18, 0.11, 0.45 });
-
-	// Fourth ring.
-	points.push_back({ { ax - padding96, acy }, 19, 0.14, 0.75 });
-	points.push_back({ { ax + aw + padding96, acy }, 19, 0.20, 0.80 });
-
+	points.reserve(generated.size());
+	for (const auto &pt : generated) {
+		points.push_back({
+			.basePosition = pt.basePosition,
+			.size = pt.size,
+			.startTime = pt.startTime,
+			.endTime = pt.endTime,
+		});
+	}
 	return points;
 }
 
@@ -469,6 +433,10 @@ TopBar::TopBar(
 , _savedMessages(_key.savedMessages() != nullptr)
 , _badgeTooltipHide(
 	std::make_unique<base::Timer>([=] { hideBadgeTooltip(); }))
+, _hoverGiftPillHide(
+	std::make_unique<base::Timer>([=] { hideHoveredGiftPill(); }))
+, _iosGiftsStyle(Caelestia::Int(u"profile_gifts_style"_q, 1) == 1)
+, _orbitSim(std::make_unique<IosGifts::OrbitSimulation>())
 , _botVerify(std::make_unique<Badge>(
 	this,
 	st::infoBotVerifyBadge,
@@ -728,6 +696,73 @@ TopBar::TopBar(
 		setupBirthdayEffect();
 	}, lifetime());
 
+	_giftsFloatAnimation.init([=](crl::time now) {
+		const auto active = isVisible()
+			&& isActiveWindow()
+			&& !_pinnedToTopGifts.empty()
+			&& (_source != Source::Preview)
+			&& (_progress.current() > 0.05)
+			&& !anim::Disabled()
+			&& !PowerSaving::On(PowerSaving::kAnimations)
+			&& !PowerSaving::On(PowerSaving::kChatEffects)
+			&& !_gifPausedChecker();
+		if (!active) {
+			_giftsLastStepNow = 0;
+			_giftsFloatAnimation.stop();
+			return false;
+		}
+		if (_giftsFloatStart <= 0) {
+			_giftsFloatStart = now;
+		}
+		const auto dt = (_giftsLastStepNow > 0)
+			? std::clamp((now - _giftsLastStepNow) / 1000., 0., 1. / 30.)
+			: (1. / 60.);
+		_giftsLastStepNow = now;
+		_giftsFloatTime = (now - _giftsFloatStart) / 1000.;
+		if (_iosGiftsStyle && _orbitSim) {
+			const auto userpicRect = userpicGeometry();
+			const auto center = QRectF(userpicRect).center();
+			const auto aR = std::max(userpicRect.width(), 1) * 0.5;
+			const auto scale = orbitScaleForWidth();
+			const auto appearance = _giftsHiding
+				? _giftsHiding->value(1.)
+				: (_giftsAppearing ? _giftsAppearing->value(0.) : 1.);
+			_orbitSim->step(
+				dt,
+				center,
+				aR,
+				QRectF(rect()).adjusted(0, style::ConvertScale(8), 0, -style::ConvertScale(8)),
+				scale,
+				anim::Disabled(),
+				appearance * _progress.current());
+			_lastOrbitDrops = _orbitSim->snapshots();
+			if (_hoveredGiftIndex >= 0 && _hoverGiftPill && _hoverGiftPill->isVisible()) {
+				showHoveredGiftPill(_hoveredGiftIndex);
+			}
+			const auto dirty = giftsPaintRegion(userpicRect);
+			if (!dirty.isEmpty()) {
+				update(dirty);
+			}
+		} else {
+			const auto dirty = giftsPaintRegion(userpicGeometry());
+			if (!dirty.isEmpty()) {
+				update(dirty);
+			}
+		}
+		return true;
+	});
+
+	Caelestia::Config::Instance().intChanges(
+		u"profile_gifts_style"_q,
+		1
+	) | rpl::on_next([=](int value) {
+		applyGiftsStyle(value == 1);
+	}, lifetime());
+
+	PowerSaving::Changes() | rpl::on_next([=] {
+		updateGiftsFloatAnimation();
+	}, lifetime());
+
 	if (_forumButton) {
 		_forumButton->show();
 	}
@@ -900,7 +935,7 @@ void TopBar::updateCollectibleStatus() {
 			_patternEmoji = document->owner().customEmojiManager().create(
 				document,
 				[=] { update(); },
-				Data::CustomEmojiSizeTag::Normal);
+				Data::CustomEmojiSizeTag::Large);
 		}
 	} else {
 		_patternEmoji = nullptr;
@@ -910,6 +945,9 @@ void TopBar::updateCollectibleStatus() {
 	} else {
 		_animatedPoints.clear();
 		_pinnedToTopGifts.clear();
+		_hoveredGiftIndex = -1;
+		hideHoveredGiftPill(anim::type::instant);
+		updateGiftsFloatAnimation();
 	}
 	const auto verifiedFg = [&]() -> std::optional<QColor> {
 		if (collectible) {
@@ -2003,6 +2041,24 @@ void TopBar::setupUniqueBadgeTooltip() {
 		const auto id = (collectible && widget && premium)
 			? collectible->id
 			: uint64();
+
+		_badgeHoverLifetime.destroy();
+		if (id && !_localCollectible) {
+			base::install_event_filter(widget, [=](not_null<QEvent*> e) {
+				if (e->type() == QEvent::Enter) {
+					const auto current = _badgeContent.current().emojiStatusId.collectible;
+					if (current && current->id == id) {
+						showCollectibleBadgePill(widget, current, false);
+					}
+				} else if (e->type() == QEvent::Leave) {
+					if (_badgeTooltip && _badgeCollectibleId == id) {
+						_badgeTooltipHide->callOnce(crl::time(350));
+					}
+				}
+				return base::EventFilterResult::Continue;
+			}, _badgeHoverLifetime);
+		}
+
 		if (_badgeTooltip && _badgeCollectibleId == id) {
 			if (widget) {
 				_badgeTooltip->trackWidget(widget);
@@ -2013,27 +2069,60 @@ void TopBar::setupUniqueBadgeTooltip() {
 		if (!id || _localCollectible) {
 			return;
 		}
-		_badgeTooltip = std::make_unique<Ui::GlareTooltip>(
-			this,
-			st::infoGiftTooltip,
-			st::infoGiftTooltipFont,
-			collectible->title,
-			Ui::GlareTooltipColors{
-				.edge = collectible->edgeColor,
-				.center = collectible->centerColor,
-				.rim = collectible->textColor,
-				.text = QColor(255, 255, 255),
-			});
-		_badgeCollectibleId = id;
-		_badgeTooltip->trackWidget(widget);
-		const auto raw = _badgeTooltip.get();
-		raw->fade(true);
-		_badgeTooltipHide->callOnce(raw->glaresDuration(kGiftBadgeGlares));
-		raw->setOpacity(_progress.current());
+		showCollectibleBadgePill(widget, collectible, true);
 	}, lifetime());
 
 	if (const auto raw = _badgeTooltip.get()) {
 		raw->finishAnimating();
+	}
+}
+
+void TopBar::showCollectibleBadgePill(
+		not_null<QWidget*> widget,
+		const std::shared_ptr<Data::EmojiStatusCollectible> &collectible,
+		bool autoHide) {
+	if (!collectible) {
+		return;
+	}
+	if (_badgeTooltip && _badgeCollectibleId == collectible->id) {
+		_badgeTooltipHide->cancel();
+		_badgeTooltip->trackWidget(widget);
+		_badgeTooltip->setExternalOpacity(_progress.current());
+		_badgeTooltip->showAnimated();
+		if (autoHide) {
+			_badgeTooltipHide->callOnce(
+				_badgeTooltip->glaresDuration(kGiftBadgeGlares));
+		}
+		return;
+	}
+	hideBadgeTooltip();
+	auto pill = std::make_unique<IosGifts::CollectibleGiftPill>(this);
+	const auto raw = pill.get();
+	auto emoji = std::unique_ptr<Ui::Text::CustomEmoji>();
+	if (collectible->documentId) {
+		const auto document = _peer->owner().document(collectible->documentId);
+		emoji = document->owner().customEmojiManager().create(
+			document,
+			[=] { raw->update(); },
+			Data::CustomEmojiSizeTag::Normal);
+	}
+	pill->setContent({
+		.title = collectible->title,
+		.centerColor = collectible->centerColor,
+		.edgeColor = collectible->edgeColor,
+		.textColor = collectible->textColor,
+		.customEmoji = std::move(emoji),
+		.reserveIconSlot = (collectible->documentId != 0),
+		.enableGlare = true,
+	});
+	pill->trackWidget(widget);
+	pill->setExternalOpacity(_progress.current());
+	pill->showAnimated();
+	_badgeTooltip = std::move(pill);
+	_badgeCollectibleId = collectible->id;
+	if (autoHide) {
+		_badgeTooltipHide->callOnce(
+			raw->glaresDuration(kGiftBadgeGlares));
 	}
 }
 
@@ -2044,23 +2133,184 @@ void TopBar::hideBadgeTooltip() {
 		const auto raw = old.get();
 		_badgeOldTooltips.push_back(std::move(old));
 
-		raw->fade(false);
-		raw->shownValue(
-		) | rpl::filter(
-			!rpl::mappers::_1
-		) | rpl::on_next([=] {
+		raw->hideAnimated(anim::type::normal, [=] {
 			const auto i = ranges::find(
 				_badgeOldTooltips,
 				raw,
-				&std::unique_ptr<Ui::GlareTooltip>::get);
+				&std::unique_ptr<IosGifts::CollectibleGiftPill>::get);
 			if (i != end(_badgeOldTooltips)) {
 				_badgeOldTooltips.erase(i);
 			}
-		}, raw->lifetime());
+		});
 	}
 }
 
+void TopBar::showHoveredGiftPill(int index) {
+	if (index < 0
+		|| index >= int(_pinnedToTopGifts.size())
+		|| _progress.current() <= 0.25) {
+		return;
+	}
+	_hoverGiftPillHide->cancel();
+	const auto &gift = _pinnedToTopGifts[index];
+	if (gift.title.isEmpty() || (!_iosGiftsStyle && !gift.button)) {
+		return;
+	}
+	const auto sameGift = (_hoveredGiftIndex == index) && (_hoverGiftPill != nullptr);
+	_hoveredGiftIndex = index;
+	if (!_hoverGiftPill) {
+		_hoverGiftPill = std::make_unique<IosGifts::CollectibleGiftPill>(this);
+	}
+	const auto numberSuffix = (gift.number > 0)
+		? (u" #"_q + Lang::FormatCountDecimal(gift.number))
+		: QString();
+	const auto &preview = !gift.previewFrame.isNull()
+		? gift.previewFrame
+		: gift.lastFrame;
+	if (!sameGift) {
+		_hoverGiftPill->setContent({
+			.title = gift.title,
+			.numberSuffix = numberSuffix,
+			.centerColor = gift.centerColor,
+			.edgeColor = gift.edgeColor,
+			.textColor = gift.textColor,
+			.iconPreview = preview,
+			.reserveIconSlot = true,
+			.enableGlare = false,
+		});
+	} else if (!preview.isNull()) {
+		_hoverGiftPill->setIconPreview(preview);
+	}
+	_hoverGiftPill->setExternalOpacity(_progress.current());
+	auto anchor = QRect();
+	if (_iosGiftsStyle) {
+		for (const auto &d : _lastOrbitDrops) {
+			if (d.index == index) {
+				const auto sz = int(std::round(d.radius * 2.));
+				anchor = QRect(
+					int(std::round(d.center.x() - d.radius)),
+					int(std::round(d.center.y() - d.radius)),
+					sz,
+					sz);
+				break;
+			}
+		}
+	}
+	if (anchor.isEmpty() && gift.button) {
+		anchor = gift.button->geometry();
+	}
+	if (anchor.isEmpty()) {
+		return;
+	}
+	const auto preferBelow = (anchor.y() < style::ConvertScale(42));
+	_hoverGiftPill->pointAt(anchor, rect(), preferBelow);
+	_hoverGiftPill->showAnimated();
+}
+
+void TopBar::hideHoveredGiftPill(anim::type animated) {
+	_hoverGiftPillHide->cancel();
+	_hoveredGiftIndex = -1;
+	if (_hoverGiftPill) {
+		_hoverGiftPill->hideAnimated(animated);
+	}
+}
+
+bool TopBar::isIosGiftsStyle() const {
+	return _iosGiftsStyle;
+}
+
+float64 TopBar::orbitScaleForWidth() const {
+	return std::clamp((width() * 0.44) / 176.0, 0.56, 1.0);
+}
+
+void TopBar::applyGiftsStyle(bool ios) {
+	if (_iosGiftsStyle == ios) {
+		return;
+	}
+	_iosGiftsStyle = ios;
+	_orbitPointerDown = false;
+	if (_orbitSim) {
+		_orbitSim->endPress();
+		_orbitSim->setHovered(-1);
+		_orbitSim->syncCount(
+			int(_pinnedToTopGifts.size()),
+			uint64(_peer->id.value));
+		_orbitSim->setPresenceInstant(ios ? 1.0 : 0.0);
+	}
+	_lastOrbitDrops.clear();
+	_giftsLastStepNow = 0;
+	hideHoveredGiftPill(anim::type::instant);
+	_cachedGradient = QImage();
+	setMouseTracking(ios && !_pinnedToTopGifts.empty());
+	updateGiftButtonsGeometry(_progress.current(), userpicGeometry());
+	updateGiftsFloatAnimation();
+	update();
+}
+
+void TopBar::updateGiftsFloatAnimation() {
+	const auto shouldRun = _iosGiftsStyle
+		&& isVisible()
+		&& isActiveWindow()
+		&& !_pinnedToTopGifts.empty()
+		&& (_source != Source::Preview)
+		&& (_progress.current() > 0.05)
+		&& !anim::Disabled()
+		&& !PowerSaving::On(PowerSaving::kAnimations)
+		&& !PowerSaving::On(PowerSaving::kChatEffects)
+		&& !_gifPausedChecker();
+	if (shouldRun) {
+		if (!_giftsFloatAnimation.animating()) {
+			_giftsLastStepNow = crl::now();
+			_giftsFloatStart = crl::now() - crl::time(_giftsFloatTime * 1000.);
+			_giftsFloatAnimation.start();
+		}
+	} else {
+		if (_giftsFloatAnimation.animating()) {
+			_giftsFloatAnimation.stop();
+		}
+		_giftsLastStepNow = 0;
+		if (_iosGiftsStyle && _orbitSim && !_pinnedToTopGifts.empty()) {
+			const auto userpicRect = userpicGeometry();
+			_orbitSim->setPresenceInstant(1.0);
+			_orbitSim->step(
+				0.0,
+				QRectF(userpicRect).center(),
+				std::max(userpicRect.width(), 1) * 0.5,
+				QRectF(rect()),
+				orbitScaleForWidth(),
+				true,
+				_progress.current());
+			_lastOrbitDrops = _orbitSim->snapshots();
+		}
+		const auto dirty = giftsPaintRegion(userpicGeometry());
+		if (!dirty.isEmpty()) {
+			update(dirty);
+		}
+	}
+}
+
+QRect TopBar::giftsPaintRegion(const QRect &userpicRect) const {
+	if (width() <= 0 || userpicRect.isEmpty()) {
+		return QRect();
+	}
+	if (_iosGiftsStyle) {
+		const auto maxR = int(std::ceil(176.0 * orbitScaleForWidth()))
+			+ style::ConvertScale(68);
+		const auto top = std::max(0, userpicRect.center().y() - maxR / 2 - style::ConvertScale(40));
+		const auto bottom = std::min(height(), userpicRect.center().y() + maxR / 2 + style::ConvertScale(48));
+		const auto left = std::max(0, userpicRect.center().x() - maxR);
+		const auto right = std::min(width(), userpicRect.center().x() + maxR);
+		return QRect(left, top, std::max(0, right - left), std::max(0, bottom - top));
+	}
+	const auto glowPad = IosGifts::GlowDiameter() / 2 + style::ConvertScale(18);
+	const auto top = std::max(0, userpicRect.top() - glowPad);
+	const auto bottom = std::min(height(), userpicRect.bottom() + glowPad);
+	return QRect(0, top, width(), std::max(0, bottom - top));
+}
+
 TopBar::~TopBar() {
+	_giftsFloatAnimation.stop();
+	base::take(_hoverGiftPill);
 	base::take(_badgeTooltip);
 	base::take(_badgeOldTooltips);
 }
@@ -2249,7 +2499,13 @@ void TopBar::updateLabelsPosition() {
 	updateStatusPosition(progressCurrent);
 
 	if (_badgeTooltip) {
-		_badgeTooltip->setOpacity(progressCurrent);
+		_badgeTooltip->setExternalOpacity(progressCurrent);
+	}
+	if (_hoverGiftPill) {
+		_hoverGiftPill->setExternalOpacity(progressCurrent);
+		if (progressCurrent <= 0.25) {
+			hideHoveredGiftPill();
+		}
 	}
 
 	{
@@ -2260,6 +2516,8 @@ void TopBar::updateLabelsPosition() {
 
 		updateGiftButtonsGeometry(progressCurrent, userpicRect);
 	}
+
+	updateGiftsFloatAnimation();
 
 	updateRightButtonsPosition();
 	updateTabSwapVisibility();
@@ -3023,6 +3281,111 @@ void TopBar::resizeEvent(QResizeEvent *e) {
 	RpWidget::resizeEvent(e);
 }
 
+void TopBar::showEvent(QShowEvent *e) {
+	RpWidget::showEvent(e);
+	updateGiftsFloatAnimation();
+}
+
+void TopBar::hideEvent(QHideEvent *e) {
+	_giftsFloatAnimation.stop();
+	hideHoveredGiftPill(anim::type::instant);
+	RpWidget::hideEvent(e);
+}
+
+void TopBar::changeEvent(QEvent *e) {
+	if (e->type() == QEvent::ActivationChange) {
+		updateGiftsFloatAnimation();
+	}
+	RpWidget::changeEvent(e);
+}
+
+void TopBar::mousePressEvent(QMouseEvent *e) {
+	if (_iosGiftsStyle
+		&& _orbitSim
+		&& !_pinnedToTopGifts.empty()
+		&& _progress.current() > 0.2
+		&& e->button() == Qt::LeftButton) {
+		const auto userpicRect = userpicGeometry();
+		const auto center = QRectF(userpicRect).center();
+		const auto aR = std::max(userpicRect.width(), 1) * 0.5;
+		_orbitPointerDown = true;
+		const auto hit = _orbitSim->beginPress(e->position(), center, aR);
+		if (hit) {
+			setCursor(Qt::ClosedHandCursor);
+		}
+		e->accept();
+		return;
+	}
+	RpWidget::mousePressEvent(e);
+}
+
+void TopBar::mouseMoveEvent(QMouseEvent *e) {
+	if (_iosGiftsStyle
+		&& _orbitSim
+		&& !_pinnedToTopGifts.empty()
+		&& _progress.current() > 0.2) {
+		const auto userpicRect = userpicGeometry();
+		const auto center = QRectF(userpicRect).center();
+		const auto aR = std::max(userpicRect.width(), 1) * 0.5;
+		if (_orbitPointerDown) {
+			if (_orbitSim->updateDrag(e->position(), center, orbitScaleForWidth())) {
+				setCursor(Qt::ClosedHandCursor);
+				const auto held = _orbitSim->heldIndex();
+				if (held >= 0) {
+					showHoveredGiftPill(held);
+				} else {
+					hideHoveredGiftPill(anim::type::normal);
+				}
+				updateGiftsFloatAnimation();
+				update(giftsPaintRegion(userpicRect));
+			}
+			e->accept();
+			return;
+		}
+		const auto hit = _orbitSim->hitTest(e->position(), center, aR);
+		_orbitSim->setHovered(hit);
+		if (hit >= 0) {
+			setCursor(Qt::PointingHandCursor);
+			showHoveredGiftPill(hit);
+		} else {
+			setCursor(Qt::ArrowCursor);
+			if (_hoveredGiftIndex >= 0) {
+				_hoverGiftPillHide->callOnce(crl::time(55));
+			}
+		}
+	}
+	RpWidget::mouseMoveEvent(e);
+}
+
+void TopBar::mouseReleaseEvent(QMouseEvent *e) {
+	if (_orbitPointerDown && e->button() == Qt::LeftButton) {
+		_orbitPointerDown = false;
+		const auto clicked = _orbitSim ? _orbitSim->endPress() : -1;
+		setCursor((clicked >= 0) ? Qt::PointingHandCursor : Qt::ArrowCursor);
+		if (clicked >= 0 && clicked < int(_pinnedToTopGifts.size())) {
+			hideHoveredGiftPill(anim::type::normal);
+			if (const auto &cb = _pinnedToTopGifts[clicked].openCallback) {
+				cb();
+			}
+		}
+		update(giftsPaintRegion(userpicGeometry()));
+		e->accept();
+		return;
+	}
+	RpWidget::mouseReleaseEvent(e);
+}
+
+void TopBar::leaveEventHook(QEvent *e) {
+	if (_iosGiftsStyle && _orbitSim && !_orbitPointerDown) {
+		_orbitSim->setHovered(-1);
+		if (_hoveredGiftIndex >= 0) {
+			_hoverGiftPillHide->callOnce(crl::time(55));
+		}
+		setCursor(Qt::ArrowCursor);
+	}
+	RpWidget::leaveEventHook(e);
+}
+
 QRect TopBar::userpicGeometry() const {
 	constexpr auto kMinScale = 0.25;
 	const auto progressCurrent = _progress.current();
@@ -3042,18 +3405,33 @@ void TopBar::updateGiftButtonsGeometry(
 	if (width() <= 0) {
 		return;
 	}
-	const auto sz = st::infoProfileTopBarGiftSize;
-	const auto halfSz = sz / 2.;
-	for (const auto &gift : _pinnedToTopGifts) {
+	const auto baseSz = IosGifts::BaseGiftIconSize();
+	const auto hitPad = style::ConvertScale(6);
+	for (auto i = 0; i < int(_pinnedToTopGifts.size()); ++i) {
+		const auto &gift = _pinnedToTopGifts[i];
 		if (gift.button) {
-			const auto giftPos = calculateGiftPosition(
+			if (_iosGiftsStyle) {
+				gift.button->hide();
+				continue;
+			}
+			const auto &slot = IosGifts::OrbitSlotFor(gift.position);
+			const auto sz = int(std::round(baseSz * slot.depthScale)) + hitPad;
+			const auto halfSz = sz / 2.;
+			const auto giftPos = calculateClassicGiftPosition(
 				gift.position,
 				progressCurrent,
 				userpicRect);
 			const auto buttonRect = QRect(
-				QPoint(giftPos.x() - halfSz, giftPos.y() - halfSz),
+				QPoint(
+					int(std::round(giftPos.x() - halfSz)),
+					int(std::round(giftPos.y() - halfSz))),
 				Size(sz));
 			gift.button->setGeometry(buttonRect);
+			gift.button->setVisible(progressCurrent > 0.25);
+			if (i == _hoveredGiftIndex && _hoverGiftPill && _hoverGiftPill->isVisible()) {
+				const auto preferBelow = (buttonRect.y() < style::ConvertScale(42));
+				_hoverGiftPill->pointAt(buttonRect, rect(), preferBelow);
+			}
 		}
 	}
 }
@@ -3168,18 +3546,16 @@ void TopBar::paintEvent(QPaintEvent *e) {
 			: st::infoProfileTopBarPhotoBgNoActionsShift);
 		const auto offset = QPoint(0, -shift);
 		if (collectible) {
-			_cachedGradient = Ui::CreateTopBgGradient(
+			_cachedGradient = IosGifts::CreateIosCoverGradient(
 				QSize(width(), maximumHeight()),
 				collectible->centerColor,
 				collectible->edgeColor,
-				false,
 				offset);
 		} else if (colorProfile && colorProfile->bg.size() > 1) {
-			_cachedGradient = Ui::CreateTopBgGradient(
+			_cachedGradient = IosGifts::CreateIosCoverGradient(
 				QSize(width(), maximumHeight()),
 				colorProfile->bg[1],
 				colorProfile->bg[0],
-				false,
 				offset);
 		}
 	}
@@ -3220,14 +3596,19 @@ void TopBar::paintEvent(QPaintEvent *e) {
 		}
 	}
 
-	if (clipBounds.bottom() >= geometry.top()
-		&& clipBounds.top() <= geometry.bottom()) {
+	const auto drawGifts = !_pinnedToTopGifts.empty()
+		&& clipBounds.intersects(giftsPaintRegion(geometry));
+	if (drawGifts) {
 		paintPinnedToTopGifts(p, clipBounds, geometry);
 	}
 
 	if (clipBounds.intersects(geometry)) {
 		paintUserpic(p, geometry);
 		paintStoryOutline(p, geometry);
+	}
+
+	if (drawGifts && _iosGiftsStyle) {
+		paintPinnedToTopGiftsFront(p, clipBounds, geometry);
 	}
 
 	paintTabSubtitle(p);
@@ -3572,8 +3953,8 @@ void TopBar::paintAnimatedPattern(
 			_edgeColor.current(),
 			Window::Theme::IsNightMode());
 		const auto ratio = style::DevicePixelRatio();
-		const auto scale = 0.910;
-		const auto size = st::emojiSize;
+		const auto size = Data::FrameSizeFromTag(
+			Data::CustomEmojiSizeTag::Large) / ratio;
 		_basePatternImage = QImage(
 			QSize(size, size) * ratio,
 			QImage::Format_ARGB32_Premultiplied);
@@ -3581,18 +3962,16 @@ void TopBar::paintAnimatedPattern(
 		_basePatternImage.fill(Qt::transparent);
 		auto painter = QPainter(&_basePatternImage);
 		auto hq = PainterHighQualityEnabler(painter);
-		// const auto contentSize = size * scale;
-		// const auto offset = (size - contentSize) / 2.;
-		// painter.translate(offset, offset);
-		painter.scale(scale, scale);
-		_patternEmoji->paint(painter, { .textColor = Qt::white });
-		painter.resetTransform();
+		_patternEmoji->paint(painter, {
+			.textColor = Qt::white,
+			.paused = true,
+		});
 
 		if (patternColors.useOverlayBlend) {
 			painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
 			painter.fillRect(
 				Rect(Size(size)),
-				QColor(0, 0, 0, int(0.8 * 255)));
+				QColor(0, 0, 0, int(0.75 * 255)));
 		} else {
 			painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
 			painter.fillRect(Rect(Size(size)), patternColors.patternColor);
@@ -3600,19 +3979,14 @@ void TopBar::paintAnimatedPattern(
 	}
 
 	const auto progress = _progress.current();
-	// const auto collapseDiff = progress >= 0.85 ? 1. : (progress / 0.85);
-	// const auto collapse = std::clamp((collapseDiff - 0.2) / 0.8, 0., 1.);
 	const auto collapse = progress;
 
 	const auto userpicCenter = rect::center(userpicGeometry);
-	const auto yOffset = 12 * (1. - progress);
-	const auto imageSize = _basePatternImage.size()
-		/ style::DevicePixelRatio();
-	const auto halfImageWidth = imageSize.width() * 0.5;
-	const auto halfImageHeight = imageSize.height() * 0.5;
+	const auto yOffset = style::ConvertFloatScale(10.) * (1. - progress);
+	auto hq = PainterHighQualityEnabler(p);
 
 	for (const auto &point : _animatedPoints) {
-		const auto timeRange = point.endTime - point.startTime;
+		const auto timeRange = std::max(point.endTime - point.startTime, 0.01);
 		const auto collapseProgress = (1. - collapse <= point.startTime)
 			? 1.
 			: 1.
@@ -3632,46 +4006,23 @@ void TopBar::paintAnimatedPattern(
 		if (collapseProgress < 1.) {
 			const auto dx = x - userpicCenter.x();
 			const auto dy = y - userpicCenter.y();
-			x = userpicCenter.x() + dx * collapseProgress;
-			y = userpicCenter.y() + dy * collapseProgress;
-			r = kMinPatternRadius
-				+ (r - kMinPatternRadius) * collapseProgress;
+			const auto eased = 1. - std::pow(1. - collapseProgress, 1.8);
+			x = userpicCenter.x() + dx * eased;
+			y = userpicCenter.y() + dy * eased;
+			r = IosGifts::kMinPatternRadius
+				+ (r - IosGifts::kMinPatternRadius) * eased;
 		}
 
-		const auto scale = r / (point.size * 0.5);
-		const auto scaledHalfWidth = halfImageWidth * scale;
-		const auto scaledHalfHeight = halfImageHeight * scale;
-
-		// Distance-based alpha calculation.
-		const auto userpicRect = _lastUserpicRect;
-		const auto acx = userpicRect.x() + userpicRect.width() / 2.;
-		const auto acy = userpicRect.y() + userpicRect.height() / 2.;
-		const auto aw = userpicRect.width();
-		const auto ah = userpicRect.height();
-		const auto distance = std::sqrt((x - acx) * (x - acx)
-			+ (y - acy) * (y - acy));
-		const auto normalizedDistance = std::clamp(
-			distance / (aw * 2.),
-			0.,
-			1.);
-		const auto distanceAlpha = 1. - normalizedDistance;
-
-		// Bottom alpha calculation.
-		const auto bottomThreshold = userpicRect.y() + ah + kMinPatternRadius;
-		const auto bottomAlpha = (y > bottomThreshold)
-			? 1. - std::clamp((y - bottomThreshold) / 56., 0., 1.)
-			: 1.;
-
-		auto alpha = progress * distanceAlpha * 0.5 * bottomAlpha;
-		if (collapseProgress < 1.) {
-			alpha = alpha * collapseProgress;
+		const auto alpha = IosGifts::ComputePatternPointAlpha(
+			QPointF(x, y),
+			_lastUserpicRect,
+			progress,
+			collapseProgress);
+		if (alpha <= 0.01) {
+			continue;
 		}
 
-		const auto target = QRectF(
-			x - scaledHalfWidth,
-			y - scaledHalfHeight,
-			scaledHalfWidth * 2,
-			scaledHalfHeight * 2);
+		const auto target = QRectF(x - r, y - r, r * 2., r * 2.);
 		if (!target.intersects(QRectF(clip))) {
 			continue;
 		}
@@ -3732,49 +4083,57 @@ void TopBar::setupNewGifts(
 		}
 	}
 
+	_hoveredGiftIndex = -1;
+	hideHoveredGiftPill(anim::type::instant);
+
 	_pinnedToTopGifts.reserve(filteredGifts.size());
 	if (filteredGifts.empty()) {
 		_giftsAppearing = nullptr;
 		_lottiePlayer = nullptr;
 		_pinnedToTopGiftsFirstTimeShowed = true;
+		updateGiftsFloatAnimation();
 	} else if (!_lottiePlayer) {
 		_lottiePlayer = std::make_unique<Lottie::MultiPlayer>(
 			Lottie::Quality::Default);
 		_lottiePlayer->updates() | rpl::on_next([=] {
-			update();
+			const auto dirty = giftsPaintRegion(userpicGeometry());
+			if (!dirty.isEmpty()) {
+				update(dirty);
+			}
 		}, lifetime());
 	}
 
 	_giftsAppearing = std::make_unique<Ui::Animations::Simple>();
 
-	constexpr auto kMaxPinnedToTopGifts = 6;
+	const auto totalCount = std::min(
+		int(filteredGifts.size()),
+		IosGifts::kMaxPinnedGifts);
 
-	auto positions = ranges::views::iota(
-		0,
-		kMaxPinnedToTopGifts) | ranges::to_vector;
-	ranges::shuffle(positions);
-
-	for (auto i = 0;
-		i < filteredGifts.size() && i < kMaxPinnedToTopGifts;
-		++i) {
+	for (auto i = 0; i < totalCount; ++i) {
 		const auto &gift = filteredGifts[i];
 		const auto document = _peer->owner().document(
 			gift.info.document->id);
 		auto entry = PinnedToTopGiftEntry();
 		entry.manageId = gift.manageId;
+		entry.openCallback = [=, giftData = gift, peer = _peer] {
+			::Settings::ShowSavedStarGiftBox(controller, peer, giftData);
+		};
 		entry.media = document->createMediaView();
 		entry.media->checkStickerSmall();
 		if (const auto &unique = gift.info.unique) {
-			if (unique->backdrop.centerColor.isValid()
-				&& unique->backdrop.edgeColor.isValid()) {
-				entry.bg = Ui::CreateTopBgGradient(
-					Size(st::infoProfileTopBarGiftSize * 2),
+			entry.title = unique->title;
+			entry.number = unique->number;
+			entry.centerColor = unique->backdrop.centerColor;
+			entry.edgeColor = unique->backdrop.edgeColor;
+			entry.textColor = unique->backdrop.textColor;
+			if (unique->backdrop.centerColor.isValid()) {
+				entry.bg = IosGifts::CreateGiftSpotlightGlow(
+					IosGifts::GlowDiameter(),
 					unique->backdrop.centerColor,
-					anim::with_alpha(unique->backdrop.edgeColor, 0.0),
-					false);
+					unique->backdrop.edgeColor);
 			}
 		}
-		entry.position = positions[i];
+		entry.position = IosGifts::SlotForIndex(i, totalCount);
 		entry.button = base::make_unique_q<Ui::AbstractButton>(this);
 		entry.button->setAccessibleName([&] {
 			const auto base = tr::lng_profile_action_short_gift(tr::now);
@@ -3790,13 +4149,75 @@ void TopBar::setupNewGifts(
 		}());
 		entry.button->show();
 
+		const auto buttonRaw = entry.button.get();
+		base::install_event_filter(buttonRaw, [=](not_null<QEvent*> e) {
+			if (i >= int(_pinnedToTopGifts.size())) {
+				return base::EventFilterResult::Continue;
+			}
+			auto &item = _pinnedToTopGifts[i];
+			const auto type = e->type();
+			if (type == QEvent::Enter) {
+				item.hovered = true;
+				const auto from = item.hoverAnimation.value(0.);
+				if (anim::Disabled()) {
+					item.hoverAnimation.stop();
+					update(giftsPaintRegion(userpicGeometry()));
+				} else {
+					const auto curve = anim::ExpressiveEnabled()
+						? anim::transition(anim::expressiveSpatial)
+						: anim::easeOutCubic;
+					item.hoverAnimation.start([=] {
+						const auto dirty = giftsPaintRegion(userpicGeometry());
+						if (!dirty.isEmpty()) {
+							update(dirty);
+						}
+					}, from, 1., crl::time(200), curve);
+				}
+				showHoveredGiftPill(i);
+			} else if (type == QEvent::Leave) {
+				item.hovered = false;
+				item.pressed = false;
+				const auto from = item.hoverAnimation.value(1.);
+				if (anim::Disabled()) {
+					item.hoverAnimation.stop();
+					update(giftsPaintRegion(userpicGeometry()));
+				} else {
+					item.hoverAnimation.start([=] {
+						const auto dirty = giftsPaintRegion(userpicGeometry());
+						if (!dirty.isEmpty()) {
+							update(dirty);
+						}
+					}, from, 0., crl::time(170), anim::easeOutCubic);
+				}
+				if (_hoveredGiftIndex == i) {
+					_hoverGiftPillHide->callOnce(crl::time(55));
+				}
+			} else if (type == QEvent::MouseButtonPress) {
+				item.pressed = true;
+				update(giftsPaintRegion(userpicGeometry()));
+			} else if (type == QEvent::MouseButtonRelease) {
+				item.pressed = false;
+				update(giftsPaintRegion(userpicGeometry()));
+			}
+			return base::EventFilterResult::Continue;
+		}, buttonRaw->lifetime());
+
 		entry.button->setClickedCallback([=, giftData = gift, peer = _peer] {
+			hideHoveredGiftPill(anim::type::normal);
 			::Settings::ShowSavedStarGiftBox(controller, peer, giftData);
 		});
 
 		_pinnedToTopGifts.push_back(std::move(entry));
 	}
+	if (_orbitSim) {
+		_orbitSim->syncCount(
+			int(_pinnedToTopGifts.size()),
+			uint64(_peer->id.value));
+		_orbitSim->setPresenceInstant(0.0);
+	}
+	setMouseTracking(_iosGiftsStyle && !_pinnedToTopGifts.empty());
 	updateGiftButtonsGeometry(_progress.current(), userpicGeometry());
+	updateGiftsFloatAnimation();
 
 	using namespace ChatHelpers;
 
@@ -3815,7 +4236,7 @@ void TopBar::setupNewGifts(
 					_lottiePlayer.get(),
 					entry.media.get(),
 					StickerLottieSize::PinnedProfileUniqueGiftSize,
-					Size(st::infoProfileTopBarGiftSize)
+					Size(IosGifts::OrbitLottieRenderSize())
 						* style::DevicePixelRatio());
 			} else if (!entry.media->loaded()) {
 				allLoaded = false;
@@ -3825,10 +4246,14 @@ void TopBar::setupNewGifts(
 			_giftsLoadingLifetime.destroy();
 			_giftsAppearing->stop();
 			_giftsAppearing->start([=](float64 value) {
-				update();
+				const auto dirty = giftsPaintRegion(userpicGeometry());
+				if (!dirty.isEmpty()) {
+					update(dirty);
+				}
 				if (value >= 1.) {
 					_giftsAppearing = nullptr;
 					_pinnedToTopGiftsFirstTimeShowed = true;
+					updateGiftsFloatAnimation();
 					if (_lottieSingleLoop) {
 						auto allFramesCaptured = true;
 						for (const auto &entry : _pinnedToTopGifts) {
@@ -3851,52 +4276,115 @@ QPointF TopBar::calculateGiftPosition(
 		int position,
 		float64 progress,
 		const QRect &userpicRect) const {
-	const auto acx = userpicRect.x() + userpicRect.width() / 2.;
-	const auto acy = userpicRect.y() + userpicRect.height() / 2.;
+	const auto leftSafe = (_back && _back->toggled())
+		? _back->width()
+		: style::ConvertScale(16);
+	const auto rightSafe = width() - std::max(
+		calculateRightButtonsWidth(),
+		style::ConvertScale(16));
+	const auto placement = IosGifts::CalculateGiftOrbit(
+		position,
+		progress,
+		userpicRect,
+		width(),
+		leftSafe,
+		rightSafe,
+		st::infoProfileTopBarTitleTop,
+		-1.);
+	return placement.center;
+}
+
+QImage TopBar::giftFrameForEntry(int index) {
+	if (index < 0 || index >= int(_pinnedToTopGifts.size())) {
+		return {};
+	}
+	auto &gift = _pinnedToTopGifts[index];
+	auto frameToRender = QImage();
+	if (_lottieSingleLoop && !gift.lastFrame.isNull()) {
+		frameToRender = gift.lastFrame;
+	} else if (gift.animation && gift.animation->ready()) {
+		frameToRender = gift.animation->frame();
+		frameToRender.setDevicePixelRatio(style::DevicePixelRatio());
+		gift.previewFrame = frameToRender;
+		if (_lottiePlayer) {
+			_lottiePlayer->markFrameShown();
+		}
+		if (_lottieSingleLoop && gift.animation->framesCount() > 0) {
+			const auto currentFrame = gift.animation->frameIndex();
+			const auto totalFrames = gift.animation->framesCount();
+			if (currentFrame >= totalFrames - 1) {
+				gift.lastFrame = frameToRender;
+				gift.animation = nullptr;
+				auto allDone = true;
+				for (const auto &entry : _pinnedToTopGifts) {
+					if (entry.animation) {
+						allDone = false;
+						break;
+					}
+				}
+				if (allDone) {
+					_lottiePlayer = nullptr;
+				}
+			}
+		}
+	} else if (!gift.previewFrame.isNull()) {
+		frameToRender = gift.previewFrame;
+	}
+	if (index == _hoveredGiftIndex && _hoverGiftPill && !frameToRender.isNull()) {
+		_hoverGiftPill->setIconPreview(frameToRender);
+	}
+	return frameToRender;
+}
+
+QPointF TopBar::calculateClassicGiftPosition(
+		int position,
+		float64 progress,
+		const QRect &userpicRect) const {
 	const auto aw = userpicRect.width();
 	const auto ah = userpicRect.height();
+	const auto acx = userpicRect.x() + aw / 2.;
+	const auto acy = userpicRect.y() + ah / 2.;
 
 	auto giftPos = QPointF();
 	auto delayValue = 0.;
 	switch (position) {
-	case 0: // Left.
+	case 0:
 		giftPos = QPointF(
-			acx / 2. - st::infoProfileTopBarGiftLeft.x(),
+			acx - aw / 2. - st::infoProfileTopBarGiftLeft.x(),
 			acy - st::infoProfileTopBarGiftLeft.y());
 		delayValue = 1.6;
 		break;
-	case 1: // Top left.
+	case 1:
 		giftPos = QPointF(
-			acx * 2. / 3. - st::infoProfileTopBarGiftTopLeft.x(),
+			acx - aw / 3. - st::infoProfileTopBarGiftTopLeft.x(),
 			userpicRect.y() - st::infoProfileTopBarGiftTopLeft.y());
-		delayValue = 0.;
+		delayValue = 0.9;
 		break;
-	case 2: // Bottom left.
+	case 2:
 		giftPos = QPointF(
 			acx * 2. / 3. - st::infoProfileTopBarGiftBottomLeft.x(),
 			userpicRect.y() + ah - st::infoProfileTopBarGiftBottomLeft.y());
 		delayValue = 0.9;
 		break;
-	case 3: // Right.
+	case 3:
 		giftPos = QPointF(
 			acx + aw / 2. + st::infoProfileTopBarGiftRight.x(),
 			acy - st::infoProfileTopBarGiftRight.y());
 		delayValue = 1.6;
 		break;
-	case 4: // Top right.
+	case 4:
 		giftPos = QPointF(
 			acx + aw / 3. + st::infoProfileTopBarGiftTopRight.x(),
 			userpicRect.y() - st::infoProfileTopBarGiftTopRight.y());
 		delayValue = 0.9;
 		break;
-	default: // Bottom right.
+	default:
 		giftPos = QPointF(
 			acx + aw / 3. + st::infoProfileTopBarGiftBottomRight.x(),
 			userpicRect.y() + ah - st::infoProfileTopBarGiftBottomRight.y());
 		delayValue = 0.;
 		break;
 	}
-
 	const auto delayFraction = 0.2;
 	const auto maxDelayFraction = 1.6 * delayFraction;
 	const auto intervalFraction = 1. - maxDelayFraction;
@@ -3905,15 +4393,50 @@ QPointF TopBar::calculateGiftPosition(
 		? 1.
 		: std::clamp((progress - maxDelayFraction + delay)
 			/ intervalFraction, 0., 1.);
-
 	if (collapse < 1.) {
 		const auto collapseX = 1. - std::pow(1. - collapse, 2.);
 		giftPos = QPointF(
 			acx + (giftPos.x() - acx) * collapseX,
 			acy + (giftPos.y() - acy) * collapse);
 	}
-
 	return giftPos;
+}
+
+void TopBar::paintClassicPinnedToTopGifts(
+		QPainter &p,
+		const QRect &clip,
+		const QRect &userpicRect) {
+	const auto progress = _giftsHiding
+		? _progress.current() * _giftsHiding->value(1.)
+		: (_giftsAppearing
+			? _progress.current() * _giftsAppearing->value(0.)
+			: _progress.current());
+	if (progress <= 0.005) {
+		return;
+	}
+	const auto baseSz = float64(style::ConvertScale(24));
+	for (auto i = 0; i < int(_pinnedToTopGifts.size()); ++i) {
+		auto &gift = _pinnedToTopGifts[i];
+		const auto frameToRender = giftFrameForEntry(i);
+		if (frameToRender.isNull()) {
+			continue;
+		}
+		const auto giftPos = calculateClassicGiftPosition(
+			gift.position,
+			progress,
+			userpicRect);
+		const auto half = baseSz * 0.5;
+		const auto iconRect = QRectF(
+			giftPos.x() - half,
+			giftPos.y() - half,
+			baseSz,
+			baseSz);
+		if (iconRect.intersects(QRectF(clip))) {
+			p.setOpacity(progress);
+			p.drawImage(iconRect, frameToRender);
+		}
+	}
+	p.setOpacity(1.);
 }
 
 void TopBar::paintPinnedToTopGifts(
@@ -3923,85 +4446,92 @@ void TopBar::paintPinnedToTopGifts(
 	if (_pinnedToTopGifts.empty() || _source == Source::Preview) {
 		return;
 	}
-
+	if (!_iosGiftsStyle) {
+		paintClassicPinnedToTopGifts(p, clip, userpicRect);
+		return;
+	}
 	const auto progress = _giftsHiding
 		? _progress.current() * _giftsHiding->value(1.)
 		: (_giftsAppearing
 			? _progress.current() * _giftsAppearing->value(0.)
 			: _progress.current());
-
-	for (auto &gift : _pinnedToTopGifts) {
-		if (!gift.animation
-			&& (_lottieSingleLoop ? gift.lastFrame.isNull() : true)) {
+	if (progress <= 0.005) {
+		return;
+	}
+	if (_lastOrbitDrops.empty() && _orbitSim) {
+		_orbitSim->syncCount(
+			int(_pinnedToTopGifts.size()),
+			uint64(_peer->id.value));
+		_orbitSim->step(
+			0.0,
+			QRectF(userpicRect).center(),
+			std::max(userpicRect.width(), 1) * 0.5,
+			QRectF(rect()),
+			orbitScaleForWidth(),
+			anim::Disabled(),
+			progress);
+		_lastOrbitDrops = _orbitSim->snapshots();
+	}
+	for (const auto &drop : _lastOrbitDrops) {
+		if (drop.isFront || drop.index < 0 || drop.index >= int(_pinnedToTopGifts.size())) {
 			continue;
 		}
+		const auto &gift = _pinnedToTopGifts[drop.index];
+		const auto frame = giftFrameForEntry(drop.index);
+		IosGifts::PaintLiquidGlassDrop(
+			p,
+			drop,
+			_orbitSim ? _orbitSim->sparklesFor(drop.index) : nullptr,
+			frame,
+			gift.centerColor,
+			gift.edgeColor,
+			_giftsFloatTime,
+			progress);
+	}
+	p.setOpacity(1.);
+}
 
-		const auto giftPos = calculateGiftPosition(
-			gift.position,
-			progress,
-			userpicRect);
-
-		const auto alpha = progress;
-		if (alpha <= 0.) {
+void TopBar::paintPinnedToTopGiftsFront(
+		QPainter &p,
+		const QRect &clip,
+		const QRect &userpicRect) {
+	if (!_iosGiftsStyle || _pinnedToTopGifts.empty() || _source == Source::Preview) {
+		return;
+	}
+	const auto progress = _giftsHiding
+		? _progress.current() * _giftsHiding->value(1.)
+		: (_giftsAppearing
+			? _progress.current() * _giftsAppearing->value(0.)
+			: _progress.current());
+	if (progress <= 0.005) {
+		return;
+	}
+	auto dropColors = std::vector<QColor>();
+	dropColors.reserve(_pinnedToTopGifts.size());
+	for (const auto &g : _pinnedToTopGifts) {
+		dropColors.push_back(g.centerColor);
+	}
+	IosGifts::PaintAvatarOrbitRimLight(
+		p,
+		QRectF(userpicRect),
+		_lastOrbitDrops,
+		dropColors,
+		progress);
+	for (const auto &drop : _lastOrbitDrops) {
+		if (!drop.isFront || drop.index < 0 || drop.index >= int(_pinnedToTopGifts.size())) {
 			continue;
 		}
-
-		p.setOpacity(alpha);
-		auto frameToRender = QImage();
-		if (_lottieSingleLoop && !gift.lastFrame.isNull()) {
-			frameToRender = gift.lastFrame;
-		} else if (gift.animation && gift.animation->ready()) {
-			frameToRender = gift.animation->frame();
-			frameToRender.setDevicePixelRatio(style::DevicePixelRatio());
-			if (_lottiePlayer) {
-				_lottiePlayer->markFrameShown();
-			}
-			if (_lottieSingleLoop && gift.animation->framesCount() > 0) {
-				const auto currentFrame = gift.animation->frameIndex();
-				const auto totalFrames = gift.animation->framesCount();
-				if (currentFrame >= totalFrames - 1) {
-					gift.lastFrame = frameToRender;
-					gift.animation = nullptr;
-
-					auto allDone = true;
-					for (const auto &entry : _pinnedToTopGifts) {
-						if (entry.animation) {
-							allDone = false;
-							break;
-						}
-					}
-					if (allDone) {
-						_lottiePlayer = nullptr;
-					}
-				}
-			}
-		}
-		if (!frameToRender.isNull()) {
-			const auto frameSize = frameToRender.width()
-				/ style::DevicePixelRatio();
-			const auto halfFrameSize = frameSize / 2.;
-			const auto resultPos = QPointF(
-				giftPos.x() - halfFrameSize,
-				giftPos.y() - halfFrameSize);
-			auto target = QRectF(resultPos, QSizeF(frameSize, frameSize));
-			auto bgPos = QPointF();
-			const auto bgSize = gift.bg.isNull()
-				? 0
-				: (gift.bg.width() / style::DevicePixelRatio());
-			if (bgSize > 0) {
-				bgPos = QPointF(
-					resultPos.x() + (frameSize - bgSize) / 2.,
-					resultPos.y() + (frameSize - bgSize) / 2.);
-				target = target.united(
-					QRectF(bgPos, QSizeF(bgSize, bgSize)));
-			}
-			if (target.intersects(QRectF(clip))) {
-				if (bgSize > 0) {
-					p.drawImage(bgPos, gift.bg);
-				}
-				p.drawImage(resultPos, frameToRender);
-			}
-		}
+		const auto &gift = _pinnedToTopGifts[drop.index];
+		const auto frame = giftFrameForEntry(drop.index);
+		IosGifts::PaintLiquidGlassDrop(
+			p,
+			drop,
+			_orbitSim ? _orbitSim->sparklesFor(drop.index) : nullptr,
+			frame,
+			gift.centerColor,
+			gift.edgeColor,
+			_giftsFloatTime,
+			progress);
 	}
 	p.setOpacity(1.);
 }

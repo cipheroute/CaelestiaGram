@@ -711,10 +711,18 @@ HistoryWidget::HistoryWidget(
 	_field->setMimeDataHook(WrappedMessageFieldMimeHook([=](
 			not_null<const QMimeData*> data,
 			Ui::InputField::MimeAction action) {
-		const auto pasteResult = Ui::CheckLargeTextPaste(
-			&session(),
-			_field,
-			data);
+		const auto isRichEditorPaste = [&] {
+			if (!canShowRichEditor()) {
+				return false;
+			}
+			const auto offer = ChatHelpers::MimeDataRichPasteOffer(
+				&session(),
+				data);
+			return offer && (offer->offer == ChatHelpers::RichPasteOffer::Editor);
+		};
+		const auto pasteResult = isRichEditorPaste()
+			? Ui::LargeTextPasteResult()
+			: Ui::CheckLargeTextPaste(&session(), _field, data);
 		if (pasteResult.exceeds) {
 			if (action == Ui::InputField::MimeAction::Check) {
 				return true;
@@ -1635,7 +1643,7 @@ void HistoryWidget::initExpandButton() {
 }
 
 void HistoryWidget::offerRichPaste(not_null<const QMimeData*> data) {
-	if (!_history || !canShowRichEditor() || editingMessage()) {
+	if (!_history || !canShowRichEditor()) {
 		return;
 	}
 	const auto decision = ChatHelpers::MimeDataRichPasteOffer(
@@ -1656,8 +1664,9 @@ void HistoryWidget::offerRichPaste(not_null<const QMimeData*> data) {
 	const auto tail = cursor.document()->characterCount() - till;
 	crl::on_main(this, [=] {
 		const auto now = _field->getTextWithTags();
-		if (now == was
-			|| !_richPasteOfferThrottle.take()) {
+		if ((now == was)
+			&& (position == anchor)
+			&& !copy->text().isEmpty()) {
 			return;
 		}
 		ChatHelpers::ShowRichPasteToast({
@@ -1682,13 +1691,12 @@ void HistoryWidget::offerRichPaste(not_null<const QMimeData*> data) {
 					return;
 				}
 				if (unchanged) {
-					_field->setTextWithTags(was);
-					auto cursor = _field->textCursor();
-					cursor.setPosition(anchor);
-					if (position != anchor) {
-						cursor.setPosition(position, QTextCursor::KeepAnchor);
-					}
-					_field->setTextCursor(cursor);
+					_field->setTextWithTags(ChatHelpers::TextWithTagsReplaced(
+						was,
+						textFrom,
+						textTill,
+						{}));
+					_field->setCursorPosition(from);
 				}
 				showRichEditorWithPaste(copy);
 			}),
@@ -1720,7 +1728,8 @@ void HistoryWidget::showRichEditor() {
 				_field->getTextWithAppliedMarkdown(),
 				crl::guard(this, [=] {
 					cancelEdit();
-				}));
+				}),
+				_pendingRichPaste);
 		}
 		return;
 	}

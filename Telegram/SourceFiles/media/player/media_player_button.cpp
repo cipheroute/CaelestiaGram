@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/player/media_player_button.h"
 
 #include "media/media_common.h"
+#include "ui/effects/animation_value.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
 
@@ -306,6 +307,41 @@ void SpeedButtonLayout::setSpeed(float64 speed) {
 void SpeedButtonLayout::paint(QPainter &p, bool over, bool active) {
 	const auto &color = active ? _st.activeFg : over ? _st.overFg : _st.fg;
 	const auto inner = QRect(QPoint(), _st.size).marginsRemoved(_st.padding);
+	if (anim::ExpressiveEnabled()) {
+		auto hq = PainterHighQualityEnabler(p);
+		const auto pill = QRectF(inner).adjusted(0.5, 0.5, -0.5, -0.5);
+		const auto radius = std::min(pill.width(), pill.height()) / 2.0;
+		const auto fillAlpha = active
+			? (over ? 0.22 : 0.14)
+			: (over ? 0.11 : 0.05);
+		const auto rimAlpha = active
+			? (over ? 0.42 : 0.32)
+			: (over ? 0.24 : 0.14);
+		p.setPen(QPen(anim::with_alpha(color->c, rimAlpha), style::ConvertScaleExact(1.0)));
+		p.setBrush(anim::with_alpha(color->c, fillAlpha));
+		p.drawRoundedRect(pill, radius, radius);
+
+		const auto maxTextW = std::max(1.0, pill.width() - float64(style::ConvertScale(8)));
+		const auto fitScale = (_textWidth > maxTextW)
+			? std::clamp(maxTextW / _textWidth, 0.72, 1.0)
+			: 1.0;
+		p.save();
+		if (fitScale < 0.999) {
+			const auto c = pill.center();
+			p.translate(c);
+			p.scale(fitScale, fitScale);
+			p.translate(-c);
+		}
+		p.setPen(color);
+		p.setFont(_st.font);
+		p.drawText(
+			QPointF(
+				pill.center().x() - _textWidth / 2.0,
+				pill.center().y() - _adjustedHeight / 2.0 + _adjustedAscent),
+			_text);
+		p.restore();
+		return;
+	}
 	_st.icon.paintInCenter(p, inner, color->c);
 
 	p.setPen(color);

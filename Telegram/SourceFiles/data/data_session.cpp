@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_local_folders.h"
 
 #include "api/api_bot.h"
 #include "api/api_premium.h"
@@ -3268,6 +3269,9 @@ int Session::pinnedChatsLimit(Data::Folder *folder) const {
 }
 
 int Session::pinnedChatsLimit(FilterId filterId) const {
+	if (Caelestia::IsLocalFolderId(filterId)) {
+		return Caelestia::kLocalFolderChatsLimit;
+	}
 	const auto limits = Data::PremiumLimits(_session);
 	return limits.dialogFiltersChatsCurrent();
 }
@@ -3301,6 +3305,9 @@ rpl::producer<int> Session::maxPinnedChatsLimitValue(
 
 rpl::producer<int> Session::maxPinnedChatsLimitValue(
 		FilterId filterId) const {
+	if (Caelestia::IsLocalFolderId(filterId)) {
+		return rpl::single(Caelestia::kLocalFolderChatsLimit);
+	}
 	// Premium limit from appconfig.
 	// We always use premium limit in the MainList limit producer,
 	// because it slices the list to that limit. We don't want to slice

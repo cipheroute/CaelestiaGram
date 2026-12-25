@@ -5,6 +5,8 @@ This file is part of CaelestiaGram.
 
 #include "base/event_filter.h"
 #include "base/timer.h"
+#include "boxes/connection_box.h"
+#include "caelestia/caelestia_bar_preview.h"
 #include "caelestia/caelestia_config.h"
 #include "caelestia/caelestia_e2ee.h"
 #include "caelestia/caelestia_innovations.h"
@@ -16,12 +18,14 @@ This file is part of CaelestiaGram.
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
+#include "core/ui_integration.h"
 #include "data/data_chat_filters.h"
 #include "data/data_session.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
+#include "settings/sections/settings_folders.h"
 #include "settings/sections/settings_main.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
@@ -29,7 +33,11 @@ This file is part of CaelestiaGram.
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+#include "styles/style_widgets.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/effects/animation_value.h"
+#include "ui/effects/animations.h"
+#include "ui/filter_icons.h"
 #include "ui/layers/generic_box.h"
 #include "ui/painter.h"
 #include "ui/rp_widget.h"
@@ -62,6 +70,7 @@ This file is part of CaelestiaGram.
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPen>
+#include <rpl/combine.h>
 
 #include <algorithm>
 #include <any>
@@ -99,10 +108,12 @@ using namespace Builder;
 	});
 }
 
-constexpr auto kMaxBarItems = 6;
+constexpr auto kMaxBarItems = 16;
 
 struct CaelestiaBarConfig {
 	bool enabled = true;
+	bool showFolderTitles = false;
+	bool scrollMode = false;
 	QStringList items = {
 		u"caelestia_settings"_q,
 		u"archive"_q,
@@ -204,6 +215,14 @@ CachedCaelestiaBarConfig &BarConfigCache() {
 	if (enabledIt != barObj.constEnd() && enabledIt->isBool()) {
 		result.enabled = enabledIt->toBool();
 	}
+	const auto titlesIt = barObj.constFind(QLatin1String("showFolderTitles"));
+	if (titlesIt != barObj.constEnd() && titlesIt->isBool()) {
+		result.showFolderTitles = titlesIt->toBool();
+	}
+	const auto scrollIt = barObj.constFind(QLatin1String("scrollMode"));
+	if (scrollIt != barObj.constEnd() && scrollIt->isBool()) {
+		result.scrollMode = scrollIt->toBool();
+	}
 	const auto itemsIt = barObj.constFind(QLatin1String("items"));
 	if (itemsIt != barObj.constEnd() && itemsIt->isArray()) {
 		QStringList loaded;
@@ -252,6 +271,8 @@ void SaveCaelestiaBarConfig(const CaelestiaBarConfig &cfg) {
 	}
 	QJsonObject barObj;
 	barObj.insert(QLatin1String("enabled"), cfg.enabled);
+	barObj.insert(QLatin1String("showFolderTitles"), cfg.showFolderTitles);
+	barObj.insert(QLatin1String("scrollMode"), cfg.scrollMode);
 	QJsonArray arr;
 	QSet<QString> seen;
 	QStringList normalizedItems;
@@ -282,12 +303,17 @@ void SaveCaelestiaBarConfig(const CaelestiaBarConfig &cfg) {
 			.lastModified = info.exists() ? info.lastModified() : QDateTime(),
 			.cfg = CaelestiaBarConfig{
 				.enabled = cfg.enabled,
+				.showFolderTitles = cfg.showFolderTitles,
+				.scrollMode = cfg.scrollMode,
 				.items = std::move(normalizedItems),
 			},
 		};
 	} else {
 		BarConfigCache().loaded = false;
 	}
+	Caelestia::Set(
+		u"caelestia_bar_rev"_q,
+		Caelestia::Int(u"caelestia_bar_rev"_q) + 1);
 }
 
 struct CachedFontFamily {
@@ -355,8 +381,12 @@ const std::vector<CachedFontFamily> &EnsureFontCatalogReady() {
 [[nodiscard]] QString FormatCounterText(int count, bool limitReached = false) {
 	const auto clamped = std::clamp(count, 0, kMaxBarItems);
 	return limitReached
-		? Loc(u"Выбрано %1 / 6 элементов (максимум 6)"_q, u"Selected %1 / 6 items (max 6)"_q).arg(clamped)
-		: Loc(u"Выбрано %1 / 6 элементов"_q, u"Selected %1 / 6 items"_q).arg(clamped);
+		? Loc(
+			u"Выбрано %1 / %2 элементов (максимум %2)"_q,
+			u"Selected %1 / %2 items (max %2)"_q).arg(clamped).arg(kMaxBarItems)
+		: Loc(
+			u"Выбрано %1 / %2 элементов"_q,
+			u"Selected %1 / %2 items"_q).arg(clamped).arg(kMaxBarItems);
 }
 
 class CaelestiaHeroCard final : public Ui::RpWidget {
@@ -602,28 +632,67 @@ void CaelestiaHeroCard::paintEvent(QPaintEvent *) {
 	}
 }
 
+void BindSmoothToggle(
+		not_null<Ui::SettingsButton*> button,
+		Fn<bool()> getter,
+		Fn<void(bool)> setter) {
+	struct PendingState {
+		bool active = false;
+		bool value = false;
+		bool scheduled = false;
+	};
+	const auto pending = std::make_shared<PendingState>();
+	const auto flush = [pending, getter, setter] {
+		if (!pending->active) {
+			return;
+		}
+		const auto value = pending->value;
+		pending->active = false;
+		pending->scheduled = false;
+		if (!getter || value != getter()) {
+			setter(value);
+		}
+	};
+	button->lifetime().add([flush] {
+		flush();
+	});
+	button->toggledChanges(
+	) | rpl::on_next([pending, getter, flush](bool on) {
+		if (!pending->active && getter && on == getter()) {
+			return;
+		}
+		pending->active = true;
+		pending->value = on;
+		if (!pending->scheduled) {
+			pending->scheduled = true;
+			crl::on_main([flush] {
+				flush();
+			});
+		}
+	}, button->lifetime());
+}
+
 void AddConfigToggle(
 		SectionBuilder &builder,
 		const QString &id,
 		const QString &key,
 		const QString &title,
 		const QStringList &keywords,
-		bool fallback = false) {
+		bool fallback = false,
+		rpl::producer<bool> shown = nullptr) {
 	const auto button = builder.addButton({
 		.id = id,
 		.title = rpl::single(title),
 		.st = &st::settingsButtonNoIcon,
 		.toggled = Caelestia::Config::Instance().boolChanges(key, fallback),
 		.keywords = keywords,
+		.shown = std::move(shown),
 	});
 	if (button) {
-		button->finishAnimating();
-		button->toggledChanges(
-		) | rpl::filter([key, fallback](bool on) {
-			return on != Caelestia::Bool(key, fallback);
-		}) | rpl::on_next([key](bool on) {
-			Caelestia::Config::Instance().setBool(key, on);
-		}, button->lifetime());
+		BindSmoothToggle(
+			button,
+			[key, fallback] { return Caelestia::Bool(key, fallback); },
+			[key](bool on) { Caelestia::Config::Instance().setBool(key, on); });
 	}
 }
 
@@ -634,7 +703,8 @@ void AddConfigSelector(
 		const QString &title,
 		const std::vector<std::pair<int, QString>> &options,
 		const QStringList &keywords,
-		int fallback = 0) {
+		int fallback = 0,
+		rpl::producer<bool> shown = nullptr) {
 	const auto controller = builder.controller();
 	const auto labelFor = [options](int value) {
 		for (const auto &[optVal, optLabel] : options) {
@@ -683,6 +753,7 @@ void AddConfigSelector(
 			}));
 		},
 		.keywords = std::move(allKeywords),
+		.shown = std::move(shown),
 	});
 }
 
@@ -720,7 +791,8 @@ void AddConfigPreviewSelector(
 		const QStringList &keywords,
 		int fallback,
 		int previewHeight,
-		Fn<void(Painter &p, QRect rect, int selectedValue)> paintPreview) {
+		Fn<void(Painter &p, QRect rect, int selectedValue)> paintPreview,
+		rpl::producer<bool> shown = nullptr) {
 	const auto controller = builder.controller();
 	const auto labelFor = [options](int value) {
 		for (const auto &[optVal, optLabel] : options) {
@@ -782,6 +854,7 @@ void AddConfigPreviewSelector(
 			}));
 		},
 		.keywords = std::move(allKeywords),
+		.shown = std::move(shown),
 	});
 }
 
@@ -899,65 +972,489 @@ protected:
 	}
 };
 
+class FontSearchClearButton final : public Ui::AbstractButton {
+public:
+	explicit FontSearchClearButton(QWidget *parent)
+	: Ui::AbstractButton(parent) {
+		const auto sz = style::ConvertScale(28);
+		resize(sz, sz);
+		setPointerCursor(true);
+		hide();
+	}
+
+	void setShownAnimated(bool shown) {
+		if (_shown == shown) {
+			return;
+		}
+		_shown = shown;
+		if (shown) {
+			show();
+		}
+		if (anim::Disabled()) {
+			_showAnim.stop();
+			if (!shown) {
+				hide();
+			}
+			update();
+			return;
+		}
+		_showAnim.start(
+			[this] {
+				update();
+				if (!_showAnim.animating() && !_shown) {
+					hide();
+				}
+			},
+			_shown ? 0.0 : 1.0,
+			_shown ? 1.0 : 0.0,
+			180,
+			anim::easeOutCubic);
+	}
+
+protected:
+	void onStateChanged(State was, StateChangeSource source) override {
+		Ui::AbstractButton::onStateChanged(was, source);
+		const auto over = isOver() || isDown();
+		if (over != _hover) {
+			_hover = over;
+			_hoverAnim.start(
+				[this] { update(); },
+				_hover ? 0.0 : 1.0,
+				_hover ? 1.0 : 0.0,
+				140,
+				anim::easeOutCubic);
+		}
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		const auto t = std::clamp(_showAnim.value(_shown ? 1.0 : 0.0), 0.0, 1.0);
+		if (t <= 0.01) {
+			return;
+		}
+		Painter p(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto &theme = Caelestia::ThemeManager::Instance();
+		const auto hoverT = std::clamp(_hoverAnim.value(_hover ? 1.0 : 0.0), 0.0, 1.0);
+		const auto scale = 0.62 + 0.38 * t;
+		const auto c = QRectF(rect()).center();
+
+		p.setOpacity(t);
+		p.translate(c);
+		p.scale(scale, scale);
+		p.translate(-c);
+
+		const auto bg = anim::color(
+			anim::with_alpha(st::windowSubTextFg->c, 0.14),
+			theme.primaryContainerColor().isValid()
+				? theme.primaryContainerColor()
+				: anim::with_alpha(st::windowBgActive->c, 0.24),
+			hoverT);
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		const auto r = float64(style::ConvertScale(11));
+		p.drawEllipse(c, r, r);
+
+		const auto fg = anim::color(
+			st::windowSubTextFg->c,
+			theme.onPrimaryContainerColor().isValid()
+				? theme.onPrimaryContainerColor()
+				: st::windowFg->c,
+			hoverT);
+		const auto half = float64(style::ConvertScale(4));
+		p.setPen(QPen(fg, 1.6, Qt::SolidLine, Qt::RoundCap));
+		p.drawLine(QPointF(c.x() - half, c.y() - half), QPointF(c.x() + half, c.y() + half));
+		p.drawLine(QPointF(c.x() + half, c.y() - half), QPointF(c.x() - half, c.y() + half));
+	}
+
+private:
+	bool _shown = false;
+	bool _hover = false;
+	Ui::Animations::Simple _showAnim;
+	Ui::Animations::Simple _hoverAnim;
+
+};
+
+class FontSearchPill final : public Ui::RpWidget {
+public:
+	explicit FontSearchPill(QWidget *parent)
+	: Ui::RpWidget(parent)
+	, _field(Ui::CreateChild<Ui::InputField>(
+		this,
+		st::defaultMultiSelectSearchField,
+		rpl::single(Loc(u"Поиск шрифта..."_q, u"Search font..."_q))))
+	, _clear(Ui::CreateChild<FontSearchClearButton>(this)) {
+		resize(width(), style::ConvertScale(42));
+		_field->setMaxLength(80);
+		_field->show();
+
+		_field->focusedChanges(
+		) | rpl::on_next([this](bool focused) {
+			if (_focused == focused) {
+				return;
+			}
+			_focused = focused;
+			if (anim::Disabled()) {
+				_focusAnim.stop();
+				update();
+			} else {
+				_focusAnim.start(
+					[this] { update(); },
+					_focused ? 0.0 : 1.0,
+					_focused ? 1.0 : 0.0,
+					220,
+					anim::easeOutCubic);
+			}
+		}, lifetime());
+
+		_field->changes(
+		) | rpl::on_next([this] {
+			_clear->setShownAnimated(!_field->getLastText().isEmpty());
+		}, lifetime());
+
+		_clear->setClickedCallback([this] {
+			_field->setText(QString());
+			_field->setFocusFast();
+		});
+
+		style::PaletteChanged(
+		) | rpl::on_next([this] {
+			update();
+		}, lifetime());
+	}
+
+	[[nodiscard]] not_null<Ui::InputField*> field() const {
+		return _field;
+	}
+
+protected:
+	void resizeEvent(QResizeEvent *) override {
+		const auto leftPad = style::ConvertScale(40);
+		const auto rightPad = style::ConvertScale(38);
+		const auto fieldW = std::max(40, width() - leftPad - rightPad);
+		_field->resizeToWidth(fieldW);
+		const auto fieldY = std::max(0, (height() - _field->height()) / 2);
+		_field->moveToLeft(leftPad, fieldY);
+		_clear->moveToRight(
+			style::ConvertScale(8),
+			(height() - _clear->height()) / 2);
+	}
+
+	void mousePressEvent(QMouseEvent *) override {
+		_field->setFocusFast();
+	}
+
+	void paintEvent(QPaintEvent *) override {
+		Painter p(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto &theme = Caelestia::ThemeManager::Instance();
+		const auto focusT = std::clamp(_focusAnim.value(_focused ? 1.0 : 0.0), 0.0, 1.0);
+
+		const auto baseBg = theme.surfaceContainerHighColor().isValid()
+			? theme.surfaceContainerHighColor()
+			: st::windowBgOver->c;
+		const auto focusBg = theme.surfaceContainerHighestColor().isValid()
+			? theme.surfaceContainerHighestColor()
+			: st::windowBgOver->c;
+		const auto primary = theme.primaryColor().isValid()
+			? theme.primaryColor()
+			: st::windowBgActive->c;
+		const auto idleBorder = theme.outlineVariantColor().isValid()
+			? anim::with_alpha(theme.outlineVariantColor(), 0.55)
+			: anim::with_alpha(st::windowSubTextFg->c, 0.22);
+
+		const auto pillRect = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+		const auto radius = pillRect.height() / 2.0;
+
+		p.setPen(QPen(
+			anim::color(idleBorder, primary, focusT),
+			1.0 + 0.9 * focusT));
+		p.setBrush(anim::color(baseBg, focusBg, focusT * 0.55));
+		p.drawRoundedRect(pillRect, radius, radius);
+
+		const auto &icon = st::menuIconSearch;
+		const auto iconX = style::ConvertScale(13);
+		const auto iconY = (height() - icon.height()) / 2;
+		const auto iconColor = anim::color(st::windowSubTextFg->c, primary, focusT);
+		icon.paint(p, iconX, iconY, width(), iconColor);
+	}
+
+private:
+	not_null<Ui::InputField*> _field;
+	not_null<FontSearchClearButton*> _clear;
+	bool _focused = false;
+	Ui::Animations::Simple _focusAnim;
+
+};
+
 class FontPickerRow final : public Ui::AbstractButton {
 public:
 	FontPickerRow(
 		QWidget *parent,
 		const QString &family,
 		const QString &label,
-		Fn<bool()> isSelected)
+		const QString &query,
+		bool initiallySelected,
+		std::shared_ptr<float64> revealProgress)
 	: Ui::AbstractButton(parent)
 	, _family(family)
 	, _label(label)
-	, _isSelected(std::move(isSelected)) {
-		resize(width(), 40);
+	, _query(query)
+	, _selected(initiallySelected)
+	, _revealProgress(std::move(revealProgress)) {
+		resize(width(), style::ConvertScale(44));
+		setPointerCursor(true);
+	}
+
+	void setSelectedAnimated(bool selected) {
+		if (_selected == selected) {
+			return;
+		}
+		_selected = selected;
+		if (anim::Disabled()) {
+			_selectAnim.stop();
+			update();
+			return;
+		}
+		_selectAnim.start(
+			[this] { update(); },
+			_selected ? 0.0 : 1.0,
+			_selected ? 1.0 : 0.0,
+			220,
+			anim::easeOutCubic);
+	}
+
+	[[nodiscard]] const QString &family() const {
+		return _family;
 	}
 
 protected:
+	void onStateChanged(State was, StateChangeSource source) override {
+		Ui::AbstractButton::onStateChanged(was, source);
+		const auto over = isOver() || isDown();
+		if (over != _hovered) {
+			_hovered = over;
+			if (anim::Disabled()) {
+				_hoverAnim.stop();
+				update();
+			} else {
+				_hoverAnim.start(
+					[this] { update(); },
+					_hovered ? 0.0 : 1.0,
+					_hovered ? 1.0 : 0.0,
+					160,
+					anim::easeOutCubic);
+			}
+		}
+	}
+
 	void paintEvent(QPaintEvent *) override {
 		Painter p(this);
 		auto hq = PainterHighQualityEnabler(p);
-		if (isOver() || isDown()) {
-			p.fillRect(rect(), st::windowBgOver);
+
+		const auto revealT = _revealProgress
+			? std::clamp(*_revealProgress, 0.0, 1.0)
+			: 1.0;
+		if (revealT < 1.0) {
+			p.setOpacity(revealT);
+			p.translate(0.0, (1.0 - revealT) * float64(style::ConvertScale(5)));
 		}
-		const auto pad = st::boxRowPadding;
-		const auto radioSize = 16;
-		const auto radioX = width() - pad.right() - radioSize;
-		const auto radioY = (height() - radioSize) / 2;
-		const auto textW = std::max(0, radioX - pad.left() - 10);
+
+		const auto &theme = Caelestia::ThemeManager::Instance();
+		const auto primary = theme.primaryColor().isValid()
+			? theme.primaryColor()
+			: st::windowBgActive->c;
+		const auto primaryCont = theme.primaryContainerColor().isValid()
+			? theme.primaryContainerColor()
+			: anim::with_alpha(primary, 0.22);
+		const auto onPrimary = theme.onPrimaryColor().isValid()
+			? theme.onPrimaryColor()
+			: st::windowFgActive->c;
+		const auto hoverFill = theme.surfaceContainerHighColor().isValid()
+			? theme.surfaceContainerHighColor()
+			: st::windowBgOver->c;
+
+		// Inset rounded row card cleanly separated from edges & scrollbar
+		const auto leftInset = float64(style::ConvertScale(12));
+		const auto rightInset = float64(style::ConvertScale(16));
+		const auto vInset = float64(style::ConvertScale(2));
+		const auto cardRect = QRectF(
+			leftInset,
+			vInset,
+			std::max(40.0, float64(width()) - leftInset - rightInset),
+			std::max(24.0, float64(height()) - 2.0 * vInset));
+		const auto radius = float64(style::ConvertScale(12));
+
+		const auto hoverT = std::clamp(_hoverAnim.value(_hovered ? 1.0 : 0.0), 0.0, 1.0);
+		const auto selectT = std::clamp(_selectAnim.value(_selected ? 1.0 : 0.0), 0.0, 1.0);
+
+		if (hoverT > 0.005 || selectT > 0.005) {
+			const auto hoveredBg = anim::with_alpha(hoverFill, hoverT * 0.92);
+			const auto selectedBg = anim::with_alpha(primaryCont, 0.68);
+			const auto fill = anim::color(hoveredBg, selectedBg, selectT);
+			p.setBrush(fill);
+			p.setPen(selectT > 0.02
+				? QPen(anim::with_alpha(primary, 0.48 * selectT), 1.3)
+				: Qt::NoPen);
+			p.drawRoundedRect(cardRect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+		}
+
+		const auto innerPadX = float64(style::ConvertScale(14));
+		const auto radioSize = float64(style::ConvertScale(18));
+		const auto radioX = cardRect.right() - innerPadX - radioSize;
+		const auto radioY = cardRect.center().y() - radioSize / 2.0;
+		const auto textLeft = cardRect.left() + innerPadX;
+		const auto textW = std::max(0.0, radioX - textLeft - float64(style::ConvertScale(12)));
 
 		QFont font = _family.isEmpty()
 			? QFontDatabase::systemFont(QFontDatabase::FixedFont)
 			: QFont(_family);
-		font.setPixelSize(14);
+		font.setPixelSize(style::ConvertScale(14));
 		p.setFont(font);
-		p.setPen(st::windowFg);
-		p.drawText(
-			QRect(pad.left(), 0, textW, height()),
-			Qt::AlignVCenter | Qt::AlignLeft,
-			QFontMetrics(font).elidedText(_label, Qt::ElideRight, textW));
+		const auto fm = QFontMetricsF(font);
+		const auto elided = fm.elidedText(_label, Qt::ElideRight, textW);
+		const auto textColor = anim::color(
+			st::windowFg->c,
+			theme.onPrimaryContainerColor().isValid()
+				? theme.onPrimaryContainerColor()
+				: st::windowFg->c,
+			selectT);
 
-		const auto selected = _isSelected();
-		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(selected ? st::windowBgActive->c : st::windowSubTextFg->c, 2));
-		p.drawEllipse(QRectF(radioX, radioY, radioSize, radioSize));
-		if (selected) {
+		const auto matchIdx = _query.isEmpty()
+			? -1
+			: elided.indexOf(_query, 0, Qt::CaseInsensitive);
+		if (matchIdx >= 0 && matchIdx < elided.size()) {
+			const auto matchLen = std::min(_query.size(), elided.size() - matchIdx);
+			const auto prefix = elided.left(matchIdx);
+			const auto matchPart = elided.mid(matchIdx, matchLen);
+			const auto suffix = elided.mid(matchIdx + matchLen);
+
+			const auto prefixW = fm.horizontalAdvance(prefix);
+			const auto matchW = fm.horizontalAdvance(matchPart);
+			const auto highlightH = std::min(cardRect.height() - 8.0, fm.height() + 4.0);
+			const auto highlightRect = QRectF(
+				textLeft + prefixW - 2.0,
+				cardRect.center().y() - highlightH / 2.0,
+				matchW + 4.0,
+				highlightH);
 			p.setPen(Qt::NoPen);
-			p.setBrush(st::windowBgActive);
-			const auto dot = 8;
-			p.drawEllipse(QRectF(
-				radioX + (radioSize - dot) / 2.,
-				radioY + (radioSize - dot) / 2.,
-				dot,
-				dot));
+			p.setBrush(anim::with_alpha(primary, 0.18));
+			p.drawRoundedRect(highlightRect, 5.0, 5.0);
+
+			auto curX = textLeft;
+			if (!prefix.isEmpty()) {
+				p.setPen(textColor);
+				p.drawText(
+					QRectF(curX, cardRect.top(), prefixW + 2.0, cardRect.height()),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					prefix);
+				curX += prefixW;
+			}
+			p.setPen(primary);
+			p.drawText(
+				QRectF(curX, cardRect.top(), matchW + 2.0, cardRect.height()),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				matchPart);
+			curX += matchW;
+			if (!suffix.isEmpty()) {
+				p.setPen(textColor);
+				p.drawText(
+					QRectF(curX, cardRect.top(), std::max(0.0, textLeft + textW - curX), cardRect.height()),
+					Qt::AlignVCenter | Qt::AlignLeft,
+					suffix);
+			}
+		} else {
+			p.setPen(textColor);
+			p.drawText(
+				QRectF(textLeft, cardRect.top(), textW, cardRect.height()),
+				Qt::AlignVCenter | Qt::AlignLeft,
+				elided);
+		}
+
+		// Crisp MD3 radio / check indicator
+		const auto radioRect = QRectF(radioX, radioY, radioSize, radioSize);
+		const auto ringColor = anim::color(
+			anim::with_alpha(st::windowSubTextFg->c, 0.65),
+			primary,
+			std::max(selectT, hoverT * 0.45));
+		p.setPen(QPen(ringColor, 1.8));
+		p.setBrush(selectT > 0.01 ? anim::with_alpha(primary, selectT) : Qt::NoBrush);
+		p.drawEllipse(radioRect.adjusted(0.9, 0.9, -0.9, -0.9));
+
+		if (selectT > 0.08) {
+			p.save();
+			p.setOpacity(p.opacity() * selectT);
+			const auto cx = radioRect.center().x();
+			const auto cy = radioRect.center().y();
+			const auto s = radioSize * 0.28 * (0.7 + 0.3 * selectT);
+			QPainterPath check;
+			check.moveTo(cx - s * 1.05, cy + s * 0.05);
+			check.lineTo(cx - s * 0.20, cy + s * 0.90);
+			check.lineTo(cx + s * 1.15, cy - s * 0.80);
+			p.setPen(QPen(onPrimary, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p.setBrush(Qt::NoBrush);
+			p.drawPath(check);
+			p.restore();
 		}
 	}
 
 private:
 	QString _family;
 	QString _label;
-	Fn<bool()> _isSelected;
+	QString _query;
+	bool _selected = false;
+	bool _hovered = false;
+	std::shared_ptr<float64> _revealProgress;
+	Ui::Animations::Simple _hoverAnim;
+	Ui::Animations::Simple _selectAnim;
 
+};
+
+class FontEmptyStateCard final : public Ui::RpWidget {
+public:
+	explicit FontEmptyStateCard(QWidget *parent)
+	: Ui::RpWidget(parent) {
+		resize(width(), style::ConvertScale(104));
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override {
+		Painter p(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto &theme = Caelestia::ThemeManager::Instance();
+		const auto cardBg = theme.surfaceContainerColor().isValid()
+			? theme.surfaceContainerColor()
+			: st::windowBgOver->c;
+		const auto borderCol = theme.outlineVariantColor().isValid()
+			? anim::with_alpha(theme.outlineVariantColor(), 0.45)
+			: anim::with_alpha(st::windowSubTextFg->c, 0.20);
+		const auto r = QRectF(rect()).marginsRemoved(
+			QMarginsF(style::ConvertScale(14), 6., style::ConvertScale(16), 6.));
+		p.setPen(QPen(borderCol, 1.0));
+		p.setBrush(cardBg);
+		p.drawRoundedRect(r, style::ConvertScale(14), style::ConvertScale(14));
+
+		const auto &icon = st::menuIconSearch;
+		icon.paint(
+			p,
+			int(std::round(r.center().x() - icon.width() / 2.0)),
+			int(std::round(r.top() + style::ConvertScale(14))),
+			width(),
+			anim::with_alpha(st::windowSubTextFg->c, 0.72));
+
+		p.setFont(st::semiboldFont);
+		p.setPen(st::windowFg);
+		p.drawText(
+			QRectF(r.left() + 12., r.top() + style::ConvertScale(42), r.width() - 24., style::ConvertScale(20)),
+			Qt::AlignCenter,
+			Loc(u"Шрифты не найдены"_q, u"No matching fonts"_q));
+
+		p.setFont(st::settingsExperimentalAbout.style.font);
+		p.setPen(st::windowSubTextFg);
+		p.drawText(
+			QRectF(r.left() + 14., r.top() + style::ConvertScale(64), r.width() - 28., style::ConvertScale(22)),
+			Qt::AlignCenter,
+			Loc(u"Измените запрос или отключите фильтр моноширинных"_q, u"Try another query or disable monospace-only filter"_q));
+	}
 };
 
 void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
@@ -968,67 +1465,123 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 		struct State {
 			QString current = Caelestia::String(u"mono_font_family"_q);
 			bool onlyFixed = true;
+			int matchCount = 0;
 			QPointer<PreviewCanvas> preview;
+			QPointer<Ui::RpWidget> countBadge;
 			QPointer<Ui::VerticalLayout> listContainer;
+			std::vector<QPointer<FontPickerRow>> rows;
+			std::shared_ptr<float64> revealProgress = std::make_shared<float64>(1.0);
+			Ui::Animations::Simple revealAnim;
 		};
 		const auto state = box->lifetime().make_state<State>();
 
 		state->preview = box->addRow(
 			object_ptr<PreviewCanvas>(
 				box,
-				76,
+				style::ConvertScale(82),
 				[=](Painter &p, QRect rect) {
-					const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 4));
-					p.setPen(QPen(st::windowBgRipple->c, 1));
-					p.setBrush(st::windowBgOver);
-					p.drawRoundedRect(card, 10, 10);
+					const auto &theme = Caelestia::ThemeManager::Instance();
+					const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 6));
+					const auto cardBg = theme.surfaceContainerHighColor().isValid()
+						? theme.surfaceContainerHighColor()
+						: st::windowBgOver->c;
+					const auto borderCol = theme.outlineVariantColor().isValid()
+						? anim::with_alpha(theme.outlineVariantColor(), 0.55)
+						: st::windowBgRipple->c;
+					p.setPen(QPen(borderCol, 1.0));
+					p.setBrush(cardBg);
+					p.drawRoundedRect(card, style::ConvertScale(14), style::ConvertScale(14));
 
 					QFont font = state->current.isEmpty()
 						? QFontDatabase::systemFont(QFontDatabase::FixedFont)
 						: QFont(state->current);
-					font.setPixelSize(13);
+					font.setPixelSize(style::ConvertScale(13));
 					p.setFont(font);
 					p.setPen(st::windowFg);
 					p.drawText(
-						card.adjusted(12, 8, -12, -26),
+						card.adjusted(14, 10, -14, -30),
 						Qt::AlignLeft | Qt::AlignVCenter,
 						u"const auto x = 42; // 0O 1lI !="_q);
 					p.setFont(st::normalFont);
 					p.setPen(st::windowSubTextFg);
 					p.drawText(
-						card.adjusted(12, 36, -12, -6),
+						card.adjusted(14, 40, -14, -8),
 						Qt::AlignLeft | Qt::AlignVCenter,
 						state->current.isEmpty()
 							? (Loc(u"Системный ("_q, u"System ("_q) + font.family() + u")"_q)
 							: state->current);
 				}),
-			st::boxRowPadding + QMargins(0, 4, 0, 6));
+			st::boxRowPadding + QMargins(0, 4, 0, 8));
 
-		const auto searchField = box->addRow(
-			object_ptr<Ui::InputField>(
-				box,
-				st::defaultInputField,
-				rpl::single(Loc(u"Поиск шрифта..."_q, u"Search font..."_q))),
-			st::boxRowPadding + QMargins(0, 0, 0, 6));
+		const auto searchPill = box->addRow(
+			object_ptr<FontSearchPill>(box),
+			st::boxRowPadding + QMargins(0, 0, 0, 8));
+		const auto searchField = searchPill->field();
 		box->setFocusCallback([=] { searchField->setFocusFast(); });
 
-		const auto fixedCheck = box->addRow(
-			object_ptr<Ui::Checkbox>(
-				box,
-				Loc(u"Только моноширинные шрифты"_q, u"Monospace fonts only"_q),
-				true,
-				st::defaultBoxCheckbox),
-			st::boxRowPadding + QMargins(0, 2, 0, 6));
+		// Filter checkbox + live match count badge row
+		const auto filterRow = box->addRow(
+			object_ptr<Ui::RpWidget>(box),
+			st::boxRowPadding + QMargins(0, 0, 0, 6));
+		const auto fixedCheck = Ui::CreateChild<Ui::Checkbox>(
+			filterRow,
+			Loc(u"Только моноширинные"_q, u"Monospace only"_q),
+			true,
+			st::defaultBoxCheckbox);
+		const auto countBadge = Ui::CreateChild<Ui::RpWidget>(filterRow);
+		state->countBadge = countBadge;
+		countBadge->resize(style::ConvertScale(78), style::ConvertScale(24));
+		countBadge->paintRequest(
+		) | rpl::on_next([=] {
+			Painter p(countBadge);
+			auto hq = PainterHighQualityEnabler(p);
+			const auto &theme = Caelestia::ThemeManager::Instance();
+			const auto primary = theme.primaryColor().isValid()
+				? theme.primaryColor()
+				: st::windowBgActive->c;
+			const auto bg = theme.secondaryContainerColor().isValid()
+				? theme.secondaryContainerColor()
+				: anim::with_alpha(primary, 0.16);
+			const auto fg = theme.onSecondaryContainerColor().isValid()
+				? theme.onSecondaryContainerColor()
+				: primary;
+			const auto text = Loc(u"%1 шт."_q, u"%1 found"_q).arg(state->matchCount);
+			auto f = st::semiboldFont->f;
+			f.setPixelSize(std::max(10, style::ConvertScale(11)));
+			p.setFont(f);
+			const auto textW = QFontMetricsF(f).horizontalAdvance(text);
+			const auto pillW = std::min(
+				float64(countBadge->width()),
+				textW + float64(style::ConvertScale(16)));
+			const auto r = QRectF(
+				float64(countBadge->width()) - pillW,
+				0.0,
+				pillW,
+				float64(countBadge->height()));
+			p.setPen(Qt::NoPen);
+			p.setBrush(bg);
+			p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0);
+			p.setPen(fg);
+			p.drawText(r, Qt::AlignCenter, text);
+		}, countBadge->lifetime());
+
+		filterRow->resize(filterRow->width(), std::max(fixedCheck->height(), countBadge->height()) + 4);
+		filterRow->sizeValue(
+		) | rpl::on_next([=](QSize sz) {
+			fixedCheck->moveToLeft(0, (sz.height() - fixedCheck->height()) / 2);
+			countBadge->moveToRight(0, (sz.height() - countBadge->height()) / 2);
+		}, filterRow->lifetime());
 
 		state->listContainer = box->addRow(
 			object_ptr<Ui::VerticalLayout>(box),
-			QMargins());
+			QMargins(0, 0, 0, 6));
 
-		const auto rebuildList = [=] {
+		const auto rebuildList = [=](bool animateReveal) {
 			if (!state->listContainer) {
 				return;
 			}
 			state->listContainer->clear();
+			state->rows.clear();
 			const auto query = searchField->getLastText().trimmed();
 			const auto &catalog = EnsureFontCatalogReady();
 
@@ -1038,7 +1591,10 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 						state->listContainer,
 						family,
 						label,
-						[=] { return state->current == family; }));
+						query,
+						state->current == family,
+						state->revealProgress));
+				state->rows.emplace_back(row);
 				row->setClickedCallback([=] {
 					state->current = family;
 					Caelestia::Config::Instance().setString(
@@ -1047,15 +1603,15 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 					if (state->preview) {
 						state->preview->update();
 					}
-					state->listContainer->update();
-					for (auto *child : state->listContainer->children()) {
-						if (auto *w = qobject_cast<QWidget*>(child)) {
-							w->update();
+					for (const auto &r : state->rows) {
+						if (r) {
+							r->setSelectedAnimated(r->family() == state->current);
 						}
 					}
 				});
 			};
 
+			auto count = 0;
 			const auto systemLabel = Loc(
 				u"Системный (по умолчанию)"_q,
 				u"System (default)"_q);
@@ -1063,6 +1619,7 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 				|| u"системный (по умолчанию)"_q.contains(query, Qt::CaseInsensitive)
 				|| u"system (default)"_q.contains(query, Qt::CaseInsensitive)) {
 				addItem(QString(), systemLabel);
+				++count;
 			}
 			for (const auto &entry : catalog) {
 				if (state->onlyFixed && !entry.fixedPitch) {
@@ -1073,19 +1630,50 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 					continue;
 				}
 				addItem(entry.family, entry.family);
+				++count;
+			}
+			state->matchCount = count;
+			if (count == 0) {
+				state->listContainer->add(
+					object_ptr<FontEmptyStateCard>(state->listContainer));
+			}
+			if (state->countBadge) {
+				state->countBadge->update();
 			}
 			state->listContainer->resizeToWidth(box->width());
+
+			if (animateReveal && !anim::Disabled() && count > 0) {
+				*state->revealProgress = 0.0;
+				state->revealAnim.start(
+					[=](float64 value) {
+						*state->revealProgress = value;
+						if (state->listContainer) {
+							for (const auto &r : state->rows) {
+								if (r) {
+									r->update();
+								}
+							}
+						}
+					},
+					0.0,
+					1.0,
+					180,
+					anim::easeOutCubic);
+			} else {
+				state->revealAnim.stop();
+				*state->revealProgress = 1.0;
+			}
 		};
 
 		searchField->changes() | rpl::on_next([=] {
-			rebuildList();
+			rebuildList(true);
 		}, searchField->lifetime());
 		fixedCheck->checkedChanges() | rpl::on_next([=](bool checked) {
 			state->onlyFixed = checked;
-			rebuildList();
+			rebuildList(true);
 		}, fixedCheck->lifetime());
 
-		rebuildList();
+		rebuildList(false);
 
 		box->addButton(rpl::single(Loc(u"Сбросить"_q, u"Reset"_q)), [=] {
 			state->current.clear();
@@ -1095,7 +1683,11 @@ void ShowMonoFontPickerBox(not_null<Window::SessionController*> controller) {
 			if (state->preview) {
 				state->preview->update();
 			}
-			rebuildList();
+			for (const auto &r : state->rows) {
+				if (r) {
+					r->setSelectedAnimated(r->family().isEmpty());
+				}
+			}
 		});
 		box->addButton(rpl::single(Loc(u"Закрыть"_q, u"Close"_q)), [=] { box->closeBox(); });
 	}));
@@ -1164,13 +1756,10 @@ void BuildHubContent(SectionBuilder &builder) {
 		.toggled = Caelestia::GhostActiveValue(),
 		.keywords = { u"ghost"_q, u"призрак"_q, u"ayugram"_q },
 	})) {
-		ghostMaster->finishAnimating();
-		ghostMaster->toggledChanges(
-		) | rpl::filter([](bool on) {
-			return on != Caelestia::GhostActive();
-		}) | rpl::on_next([](bool on) {
-			Caelestia::SetGhostAll(on);
-		}, ghostMaster->lifetime());
+		BindSmoothToggle(
+			ghostMaster,
+			[] { return Caelestia::GhostActive(); },
+			[](bool on) { Caelestia::SetGhostAll(on); });
 	}
 
 	if (const auto streamerMaster = builder.addButton({
@@ -1180,13 +1769,10 @@ void BuildHubContent(SectionBuilder &builder) {
 		.toggled = Caelestia::Streamer::ActiveValue(),
 		.keywords = { u"streamer"_q, u"стример"_q, u"privacy"_q },
 	})) {
-		streamerMaster->finishAnimating();
-		streamerMaster->toggledChanges(
-		) | rpl::filter([](bool on) {
-			return on != Caelestia::Streamer::Active();
-		}) | rpl::on_next([](bool on) {
-			Caelestia::Streamer::SetEnabled(on);
-		}, streamerMaster->lifetime());
+		BindSmoothToggle(
+			streamerMaster,
+			[] { return Caelestia::Streamer::Active(); },
+			[](bool on) { Caelestia::Streamer::SetEnabled(on); });
 	}
 
 	const auto presetLabel = [](int preset) -> QString {
@@ -1559,7 +2145,6 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 			.keywords = std::move(keywords),
 		});
 		if (button) {
-			button->finishAnimating();
 			base::install_event_filter(button, [=](not_null<QEvent*> e) {
 				if (e->type() == QEvent::Show
 					|| e->type() == QEvent::WindowActivate) {
@@ -1567,12 +2152,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 				}
 				return base::EventFilterResult::Continue;
 			});
-			button->toggledChanges(
-			) | rpl::filter([getter](bool enabled) {
-				return enabled != getter();
-			}) | rpl::on_next([setter](bool enabled) {
-				setter(enabled);
-			}, button->lifetime());
+			BindSmoothToggle(button, getter, setter);
 		}
 	};
 
@@ -1603,7 +2183,12 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 			{ 2, Loc(u"Без границ"_q, u"No borders"_q) },
 		},
 		{ u"border"_q, u"shadow"_q, u"hyprland"_q, u"границы"_q, u"тень"_q, u"обводка"_q },
-		0);
+		0,
+		rpl::single(rpl::empty) | rpl::then(
+			manager.layoutChanges()
+		) | rpl::map([] {
+			return Caelestia::ThemeManager::Instance().floatingPanels();
+		}) | rpl::distinct_until_changed());
 	addThemeToggle(
 		u"caelestia/clean-chat"_q,
 		Loc(u"Чистая поверхность чата"_q, u"Clean chat surface"_q),
@@ -1742,6 +2327,32 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		{ u"wide"_q, u"широкие"_q, u"посты"_q });
 	AddConfigToggle(
 		builder,
+		u"caelestia/wide-bubbles"_q,
+		u"wide_bubbles"_q,
+		Loc(u"Широкие баблы во всех чатах"_q, u"Wide bubbles in all chats"_q),
+		{ u"wide"_q, u"bubbles"_q, u"широкие"_q, u"баблы"_q, u"сообщения"_q });
+	AddConfigSelector(
+		builder,
+		u"caelestia/bubble-max-width"_q,
+		u"bubble_max_width"_q,
+		Loc(u"Макс. ширина бабла"_q, u"Max bubble width"_q),
+		{
+			{ 0, Loc(u"Авто (на всю ширину)"_q, u"Auto (full width)"_q) },
+			{ 560, u"560 px"_q },
+			{ 720, u"720 px"_q },
+			{ 900, u"900 px"_q },
+			{ 1200, u"1200 px"_q },
+		},
+		{ u"width"_q, u"wide"_q, u"bubbles"_q, u"ширина"_q, u"баблы"_q },
+		0,
+		rpl::combine(
+			Caelestia::Config::Instance().boolChanges(u"wide_bubbles"_q),
+			Caelestia::Config::Instance().boolChanges(u"wide_posts"_q)
+		) | rpl::map([](bool bubbles, bool posts) {
+			return bubbles || posts;
+		}) | rpl::distinct_until_changed());
+	AddConfigToggle(
+		builder,
 		u"caelestia/sender-mini-avatars"_q,
 		u"sender_mini_avatars"_q,
 		Loc(u"Мини-аватарки отправителей в списке чатов"_q, u"Mini sender avatars in chat list"_q),
@@ -1833,7 +2444,7 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 		builder,
 		u"caelestia/hide-stories"_q,
 		u"hide_stories"_q,
-		Loc(u"Скрыть панель историй (требует перезапуск)"_q, u"Hide stories bar (requires restart)"_q),
+		Loc(u"Скрыть панель историй"_q, u"Hide stories bar"_q),
 		{ u"stories"_q, u"истории"_q });
 	{
 		const auto session = builder.session();
@@ -1842,24 +2453,20 @@ void BuildAppearanceContent(SectionBuilder &builder) {
 			.title = rpl::single(Loc(u"Скрыть архив из списка чатов"_q, u"Hide Archive from chat list"_q)),
 			.st = &st::settingsButtonNoIcon,
 			.toggled = rpl::single(
-				!session->settings().archiveInMainMenu()
+				session->settings().archiveInMainMenu()
 			) | rpl::then(
-				session->settings().archiveInMainMenuChanges(
-				) | rpl::map([](bool inMenu) {
-					return !inMenu;
-				})
+				session->settings().archiveInMainMenuChanges()
 			) | rpl::distinct_until_changed(),
 			.keywords = { u"archive"_q, u"архив"_q },
 		});
 		if (archiveBtn) {
-			archiveBtn->finishAnimating();
-			archiveBtn->toggledChanges(
-			) | rpl::filter([session](bool hidden) {
-				return hidden != !session->settings().archiveInMainMenu();
-			}) | rpl::on_next([session](bool hidden) {
-				session->settings().setArchiveInMainMenu(!hidden);
-				session->saveSettingsDelayed();
-			}, archiveBtn->lifetime());
+			BindSmoothToggle(
+				archiveBtn,
+				[session] { return session->settings().archiveInMainMenu(); },
+				[session](bool hidden) {
+					session->settings().setArchiveInMainMenu(hidden);
+					session->saveSettingsDelayed();
+				});
 		}
 	}
 
@@ -1990,6 +2597,31 @@ void BuildNavigationContent(SectionBuilder &builder) {
 		u"hide_all_chats"_q,
 		Loc(u"Скрыть вкладку «Все чаты»"_q, u"Hide «All chats» tab"_q),
 		{ u"all chats"_q, u"все чаты"_q });
+	{
+		const auto showOther = builder.showOther();
+		builder.addButton({
+			.id = u"caelestia/local-folders"_q,
+			.title = rpl::single(Loc(
+				u"Локальные папки (без лимитов)"_q,
+				u"Local folders (unlimited)"_q)),
+			.icon = { &st::menuIconShowInFolder },
+			.onClick = [controller, showOther] {
+				if (showOther) {
+					showOther(Settings::FoldersId());
+				} else if (controller) {
+					controller->showSettings(Settings::FoldersId());
+				}
+			},
+			.keywords = {
+				u"local"_q,
+				u"folders"_q,
+				u"unlimited"_q,
+				u"локальные"_q,
+				u"папки"_q,
+				u"лимиты"_q,
+			},
+		});
+	}
 	AddConfigToggle(
 		builder,
 		u"caelestia/chat-tabs-bar"_q,
@@ -2048,19 +2680,37 @@ void BuildNavigationContent(SectionBuilder &builder) {
 	struct BarUiState {
 		CaelestiaBarConfig cfg = LoadCaelestiaBarConfig();
 		rpl::event_stream<bool> masterStream;
+		rpl::event_stream<bool> barShownStream;
+		rpl::event_stream<bool> showFolderTitlesStream;
+		rpl::event_stream<bool> scrollModeStream;
 		std::vector<std::pair<QString, std::shared_ptr<rpl::event_stream<bool>>>> builtinStreams;
 		std::vector<std::pair<QString, std::shared_ptr<rpl::event_stream<bool>>>> folderStreams;
 		rpl::event_stream<QString> counterStream;
 		bool updating = false;
+		bool saveScheduled = false;
 	};
 	const auto state = std::make_shared<BarUiState>();
+
+	const auto scheduleBarSave = [state] {
+		if (state->saveScheduled) {
+			return;
+		}
+		state->saveScheduled = true;
+		crl::on_main([state] {
+			if (!state->saveScheduled) {
+				return;
+			}
+			state->saveScheduled = false;
+			SaveCaelestiaBarConfig(state->cfg);
+		});
+	};
 
 	const auto refreshCounter = [state](bool limitHit = false) {
 		state->counterStream.fire(
 			FormatCounterText(int(state->cfg.items.size()), limitHit));
 	};
 
-	const auto toggleBarItem = [state, refreshCounter, controller](
+	const auto toggleBarItem = [state, refreshCounter, scheduleBarSave, controller](
 			const QString &itemId,
 			bool enabled,
 			const std::shared_ptr<rpl::event_stream<bool>> &stream,
@@ -2077,7 +2727,9 @@ void BuildNavigationContent(SectionBuilder &builder) {
 				refreshCounter(true);
 				if (controller) {
 					controller->showToast(
-						Loc(u"Максимум 6 элементов в баре — сначала отключите один"_q, u"Maximum 6 items in bar — disable one first"_q));
+						Loc(
+							u"Максимум %1 элементов в баре — сначала отключите один"_q,
+							u"Maximum %1 items in bar — disable one first"_q).arg(kMaxBarItems));
 				}
 				const auto weak = base::make_weak(button.get());
 				crl::on_main(button.get(), [state, stream, weak] {
@@ -2096,8 +2748,8 @@ void BuildNavigationContent(SectionBuilder &builder) {
 			}
 			state->cfg.items.removeAt(idx);
 		}
-		SaveCaelestiaBarConfig(state->cfg);
 		refreshCounter(false);
+		scheduleBarSave();
 	};
 
 	{
@@ -2109,221 +2761,336 @@ void BuildNavigationContent(SectionBuilder &builder) {
 			.keywords = { u"caelestia"_q, u"bar"_q, u"dock"_q },
 		});
 		if (masterBtn) {
-			masterBtn->finishAnimating();
-			masterBtn->toggledChanges(
-			) | rpl::on_next([state](bool enabled) {
-				if (state->updating || state->cfg.enabled == enabled) {
-					return;
+			masterBtn->lifetime().add([state] {
+				if (state->saveScheduled) {
+					state->saveScheduled = false;
+					SaveCaelestiaBarConfig(state->cfg);
 				}
-				state->cfg.enabled = enabled;
-				SaveCaelestiaBarConfig(state->cfg);
-			}, masterBtn->lifetime());
+			});
+			BindSmoothToggle(
+				masterBtn,
+				[state] { return state->cfg.enabled; },
+				[state, scheduleBarSave](bool enabled) {
+					if (state->updating || state->cfg.enabled == enabled) {
+						return;
+					}
+					state->cfg.enabled = enabled;
+					state->barShownStream.fire_copy(enabled);
+					scheduleBarSave();
+				});
 		}
 	}
-
-	builder.addDividerText(
-		state->counterStream.events_starting_with(
-			FormatCounterText(int(state->cfg.items.size()))));
-	builder.addSkip();
-
-	struct BuiltinItemSpec {
-		QString id;
-		QString title;
-		QStringList keywords;
-	};
-	const auto builtinSpecs = std::vector<BuiltinItemSpec>{
-		{ u"caelestia_settings"_q, Loc(u"Настройки Caelestia"_q, u"Caelestia Settings"_q), { u"caelestia"_q, u"settings"_q } },
-		{ u"archive"_q, Loc(u"Архив"_q, u"Archive"_q), { u"archive"_q, u"архив"_q } },
-		{ u"saved"_q, Loc(u"Избранное"_q, u"Saved messages"_q), { u"saved"_q, u"избранное"_q } },
-		{ u"unread"_q, Loc(u"Только непрочитанные"_q, u"Unread only"_q), { u"unread"_q, u"непрочитанные"_q } },
-		{ u"contacts"_q, Loc(u"Контакты"_q, u"Contacts"_q), { u"contacts"_q, u"контакты"_q } },
-		{ u"settings"_q, Loc(u"Настройки Telegram"_q, u"Telegram Settings"_q), { u"settings"_q, u"telegram"_q } },
-	};
-
-	for (const auto &spec : builtinSpecs) {
-		const auto stream = std::make_shared<rpl::event_stream<bool>>();
-		state->builtinStreams.emplace_back(spec.id, stream);
-		const auto initial = state->cfg.items.contains(spec.id);
-		const auto button = builder.addButton({
-			.id = u"caelestia/bar-item-"_q + spec.id,
-			.title = rpl::single(spec.title),
-			.st = &st::settingsButtonNoIcon,
-			.toggled = stream->events_starting_with(bool(initial)),
-			.keywords = spec.keywords,
-		});
-		if (button) {
-			button->finishAnimating();
-			const auto itemId = spec.id;
-			button->toggledChanges(
-			) | rpl::on_next([toggleBarItem, itemId, stream, button](bool on) {
-				toggleBarItem(itemId, on, stream, button);
-			}, button->lifetime());
-		}
-	}
-
-	builder.addSkip();
-	builder.addSubsectionTitle({
-		.id = u"caelestia/bar-folders"_q,
-		.title = rpl::single(Loc(u"Папки в баре"_q, u"Folders in bar"_q)),
-		.keywords = { u"folders"_q, u"папки"_q, u"bar"_q },
-	});
 
 	const auto session = builder.session();
-	builder.add([state, session, toggleBarItem](const WidgetContext &ctx) {
-		auto holder = object_ptr<Ui::VerticalLayout>(ctx.container);
-		const auto rawHolder = holder.data();
-		const auto container = ctx.container;
-		const auto rebuildFolders = [=] {
-			rawHolder->clear();
-			state->folderStreams.clear();
-			const auto &list = session->data().chatsFilters().list();
-			auto added = 0;
-			for (const auto &filter : list) {
-				if (filter.id() == 0) {
-					continue;
-				}
-				const auto itemId = u"folder:"_q + QString::number(filter.id());
-				auto title = filter.title().text.text.trimmed();
-				if (title.isEmpty()) {
-					title = Loc(u"Папка "_q, u"Folder "_q) + QString::number(filter.id());
-				}
-				const auto stream = std::make_shared<rpl::event_stream<bool>>();
-				state->folderStreams.emplace_back(itemId, stream);
-				const auto initial = state->cfg.items.contains(itemId);
-				const auto btn = AddButtonWithIcon(
-					rawHolder,
-					rpl::single(std::move(title)),
-					st::settingsButtonNoIcon);
-				btn->toggleOn(stream->events_starting_with(bool(initial)));
-				btn->finishAnimating();
-				btn->toggledChanges(
-				) | rpl::on_next([toggleBarItem, itemId, stream, btn](bool on) {
-					toggleBarItem(itemId, on, stream, btn);
-				}, btn->lifetime());
-				++added;
-			}
-			if (!added) {
-				Ui::AddDividerText(
-					rawHolder,
-					rpl::single(Loc(u"Нет пользовательских папок Telegram"_q, u"No custom Telegram folders"_q)));
-			}
-			const auto w = (rawHolder->width() > 0)
-				? rawHolder->width()
-				: (container->width() > 0 ? container->width() : st::boxWideWidth);
-			rawHolder->resizeToWidth(w);
-		};
-		rebuildFolders();
-		container->widthValue(
-		) | rpl::on_next([rawHolder](int w) {
-			if (w > 0) {
-				rawHolder->resizeToWidth(w);
-			}
-		}, rawHolder->lifetime());
-		session->data().chatsFilters().changed(
-		) | rpl::on_next([=] {
-			rebuildFolders();
-		}, rawHolder->lifetime());
-		return SectionBuilder::WidgetToAdd{
-			.widget = std::move(holder),
-			.align = style::al_justify,
-		};
-	}, [] {
-		return SearchEntry{
-			.id = u"caelestia/bar-folders-list"_q,
-			.title = Loc(u"Папки в баре"_q, u"Folders in bar"_q),
-			.keywords = { u"folders"_q, u"папки"_q, u"bar"_q },
-			.icon = { &st::menuIconShowInFolder },
-		};
-	});
+	builder.scope([&] {
+		builder.addDividerText(
+			state->counterStream.events_starting_with(
+				FormatCounterText(int(state->cfg.items.size()))));
+		builder.addSkip();
 
-	builder.addSkip();
-	builder.addButton({
-		.id = u"caelestia/bar-order"_q,
-		.title = rpl::single(Loc(u"Порядок элементов Caelestia Bar"_q, u"Caelestia Bar item order"_q)),
-		.icon = { &st::menuIconSettings },
-		.onClick = [controller, state, session] {
-			if (!controller) {
-				return;
-			}
-			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-				box->setTitle(rpl::single(Loc(u"Порядок Caelestia Bar"_q, u"Caelestia Bar order"_q)));
-				const auto list = box->addRow(
-					object_ptr<Ui::VerticalLayout>(box));
-				const auto rebuild = box->lifetime().make_state<Fn<void()>>();
-				*rebuild = [=] {
-					list->clear();
-					if (state->cfg.items.isEmpty()) {
-						Ui::AddDividerText(list, rpl::single(Loc(u"Бар пуст"_q, u"Bar is empty"_q)));
-					} else {
-						for (auto i = 0; i < state->cfg.items.size(); ++i) {
-							const auto id = state->cfg.items[i];
-							const auto displayTitle = [&]() -> QString {
-								if (id == u"caelestia_settings"_q) return Loc(u"Настройки Caelestia"_q, u"Caelestia Settings"_q);
-								if (id == u"archive"_q) return Loc(u"Архив"_q, u"Archive"_q);
-								if (id == u"saved"_q) return Loc(u"Избранное"_q, u"Saved messages"_q);
-								if (id == u"unread"_q) return Loc(u"Только непрочитанные"_q, u"Unread only"_q);
-								if (id == u"contacts"_q) return Loc(u"Контакты"_q, u"Contacts"_q);
-								if (id == u"settings"_q) return Loc(u"Настройки Telegram"_q, u"Telegram Settings"_q);
-								if (id.startsWith(u"folder:"_q)) {
-									bool ok = false;
-									const auto fid = id.mid(7).toInt(&ok);
-									if (ok) {
-										for (const auto &f : session->data().chatsFilters().list()) {
-											if (f.id() == fid) {
-												const auto t = f.title().text.text.trimmed();
-												if (!t.isEmpty()) return Loc(u"Папка: "_q, u"Folder: "_q) + t;
-											}
-										}
-									}
-									return Loc(u"Папка "_q, u"Folder "_q) + id.mid(7);
-								}
-								return id;
-							}();
-							const auto row = list->add(
-								object_ptr<Ui::SettingsButton>(
-									list,
-									rpl::single(u"%1. %2"_q.arg(i + 1).arg(displayTitle)),
-									st::settingsButtonNoIcon));
-							row->setClickedCallback([=] {
-								if (i > 0) {
-									state->cfg.items.swapItemsAt(i, i - 1);
-									SaveCaelestiaBarConfig(state->cfg);
-									(*rebuild)();
-								}
-							});
+		{
+			const auto titlesBtn = builder.addButton({
+				.id = u"caelestia/bar-show-folder-titles"_q,
+				.title = rpl::single(Loc(
+					u"Показывать название и эмодзи папок в баре"_q,
+					u"Show folder titles & emoji in bar"_q)),
+				.st = &st::settingsButtonNoIcon,
+				.toggled = state->showFolderTitlesStream.events_starting_with(
+					bool(state->cfg.showFolderTitles)),
+				.keywords = { u"bar"_q, u"folder"_q, u"titles"_q, u"emoji"_q, u"название"_q, u"эмодзи"_q, u"папки"_q },
+			});
+			if (titlesBtn) {
+				BindSmoothToggle(
+					titlesBtn,
+					[state] { return state->cfg.showFolderTitles; },
+					[state, scheduleBarSave](bool enabled) {
+						if (state->updating || state->cfg.showFolderTitles == enabled) {
+							return;
 						}
-						Ui::AddDividerText(
-							list,
-							rpl::single(Loc(u"Нажмите на элемент, чтобы поднять его выше."_q, u"Click an item to move it up."_q)));
+						state->cfg.showFolderTitles = enabled;
+						scheduleBarSave();
+					});
+			}
+		}
+
+		{
+			const auto scrollModeLabel = [](bool scroll) {
+				return scroll
+					? Loc(u"Перелистывание (прокрутка)"_q, u"Scrollable (swipe)"_q)
+					: Loc(u"Точки (компактный)"_q, u"Dots (compact)"_q);
+			};
+			builder.addButton({
+				.id = u"caelestia/bar-overflow-mode"_q,
+				.title = rpl::single(Loc(
+					u"Режим переполнения бара"_q,
+					u"Bar overflow mode"_q)),
+				.st = &st::settingsButtonNoIcon,
+				.label = state->scrollModeStream.events_starting_with(
+					bool(state->cfg.scrollMode)
+				) | rpl::map(scrollModeLabel),
+				.onClick = [controller, state, scrollModeLabel, scheduleBarSave] {
+					if (!controller) {
+						return;
 					}
-					list->resizeToWidth(st::boxWideWidth);
-				};
-				(*rebuild)();
-				box->addButton(rpl::single(Loc(u"Закрыть"_q, u"Close"_q)), [=] { box->closeBox(); });
-			}));
-		},
-		.keywords = { u"order"_q, u"bar"_q, u"порядок"_q },
-	});
-	builder.addButton({
-		.id = u"caelestia/bar-reset"_q,
-		.title = rpl::single(Loc(u"Сбросить бар по умолчанию"_q, u"Reset bar to default"_q)),
-		.icon = { &st::menuIconChangeColors },
-		.onClick = [state, refreshCounter] {
-			state->cfg = DefaultCaelestiaBarConfig();
-			SaveCaelestiaBarConfig(state->cfg);
-			state->updating = true;
-			state->masterStream.fire(bool(state->cfg.enabled));
-			for (const auto &[id, stream] : state->builtinStreams) {
-				stream->fire(state->cfg.items.contains(id));
+					controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+						box->setTitle(rpl::single(Loc(
+							u"Режим переполнения бара"_q,
+							u"Bar overflow mode"_q)));
+						const auto current = state->cfg.scrollMode ? 1 : 0;
+						const auto group = std::make_shared<Ui::RadiobuttonGroup>(current);
+						box->addRow(
+							object_ptr<Ui::Radiobutton>(
+								box,
+								group,
+								0,
+								scrollModeLabel(false),
+								st::defaultBoxCheckbox),
+							st::boxRowPadding + QMargins(0, 4, 0, 4));
+						box->addRow(
+							object_ptr<Ui::Radiobutton>(
+								box,
+								group,
+								1,
+								scrollModeLabel(true),
+								st::defaultBoxCheckbox),
+							st::boxRowPadding + QMargins(0, 4, 0, 4));
+						group->setChangedCallback([=](int value) {
+							const auto scroll = (value == 1);
+							if (state->cfg.scrollMode != scroll) {
+								state->cfg.scrollMode = scroll;
+								state->scrollModeStream.fire_copy(scroll);
+								scheduleBarSave();
+							}
+							box->closeBox();
+						});
+						box->addButton(
+							rpl::single(Loc(u"Закрыть"_q, u"Close"_q)),
+							[=] { box->closeBox(); });
+					}));
+				},
+				.keywords = { u"bar"_q, u"overflow"_q, u"scroll"_q, u"swipe"_q, u"dots"_q, u"прокрутка"_q, u"точки"_q },
+			});
+		}
+
+		builder.addSkip();
+
+		struct BuiltinItemSpec {
+			QString id;
+			QString title;
+			not_null<const style::icon*> icon;
+			QStringList keywords;
+		};
+		const auto builtinSpecs = std::vector<BuiltinItemSpec>{
+			{ u"caelestia_settings"_q, Loc(u"Настройки Caelestia"_q, u"Caelestia Settings"_q), &st::menuIconPalette, { u"caelestia"_q, u"settings"_q } },
+			{ u"archive"_q, Loc(u"Архив"_q, u"Archive"_q), &st::menuIconArchive, { u"archive"_q, u"архив"_q } },
+			{ u"saved"_q, Loc(u"Избранное"_q, u"Saved messages"_q), &st::menuIconSavedMessages, { u"saved"_q, u"избранное"_q } },
+			{ u"unread"_q, Loc(u"Только непрочитанные"_q, u"Unread only"_q), &st::menuIconMarkUnread, { u"unread"_q, u"непрочитанные"_q } },
+			{ u"contacts"_q, Loc(u"Контакты"_q, u"Contacts"_q), &st::menuIconGroups, { u"contacts"_q, u"контакты"_q } },
+			{ u"settings"_q, Loc(u"Настройки Telegram"_q, u"Telegram Settings"_q), &st::menuIconSettings, { u"settings"_q, u"telegram"_q } },
+		};
+
+		for (const auto &spec : builtinSpecs) {
+			const auto stream = std::make_shared<rpl::event_stream<bool>>();
+			state->builtinStreams.emplace_back(spec.id, stream);
+			const auto initial = state->cfg.items.contains(spec.id);
+			const auto button = builder.addButton({
+				.id = u"caelestia/bar-item-"_q + spec.id,
+				.title = rpl::single(spec.title),
+				.icon = { spec.icon },
+				.toggled = stream->events_starting_with(bool(initial)),
+				.keywords = spec.keywords,
+			});
+			if (button) {
+				const auto itemId = spec.id;
+				button->toggledChanges(
+				) | rpl::on_next([toggleBarItem, itemId, stream, button](bool on) {
+					toggleBarItem(itemId, on, stream, button);
+				}, button->lifetime());
 			}
-			for (const auto &[id, stream] : state->folderStreams) {
-				stream->fire(state->cfg.items.contains(id));
-			}
-			state->updating = false;
-			refreshCounter(false);
-		},
-		.keywords = { u"reset"_q, u"bar"_q, u"сброс"_q },
-	});
+		}
+
+		builder.addSkip();
+		builder.addSubsectionTitle({
+			.id = u"caelestia/bar-folders"_q,
+			.title = rpl::single(Loc(u"Папки в баре"_q, u"Folders in bar"_q)),
+			.keywords = { u"folders"_q, u"папки"_q, u"bar"_q },
+		});
+
+		builder.add([state, session, toggleBarItem](const WidgetContext &ctx) {
+			auto holder = object_ptr<Ui::VerticalLayout>(ctx.container);
+			const auto rawHolder = holder.data();
+			const auto container = ctx.container;
+			const auto rebuildFolders = [=] {
+				rawHolder->clear();
+				state->folderStreams.clear();
+				const auto &list = session->data().chatsFilters().list();
+				auto added = 0;
+				for (const auto &filter : list) {
+					if (filter.id() == 0) {
+						continue;
+					}
+					const auto itemId = u"folder:"_q + QString::number(filter.id());
+					auto titleEntities = filter.title().text;
+					if (titleEntities.text.trimmed().isEmpty()) {
+						titleEntities = TextWithEntities{
+							Loc(u"Папка "_q, u"Folder "_q) + QString::number(filter.id()),
+						};
+					}
+					const auto filterIcon = Ui::LookupFilterIcon(
+						Ui::ComputeFilterIcon(filter)).normal;
+					const auto stream = std::make_shared<rpl::event_stream<bool>>();
+					state->folderStreams.emplace_back(itemId, stream);
+					const auto initial = state->cfg.items.contains(itemId);
+
+					const auto repaintTarget = std::make_shared<QPointer<Ui::SettingsButton>>();
+					const auto btn = rawHolder->add(object_ptr<Ui::SettingsButton>(
+						rawHolder,
+						rpl::single(std::move(titleEntities)),
+						st::settingsButton,
+						Core::TextContext({
+							.session = session,
+							.repaint = [repaintTarget] {
+								if (*repaintTarget) {
+									(*repaintTarget)->update();
+								}
+							},
+							.customEmojiLoopLimit = filter.staticTitle() ? -1 : 0,
+						})));
+					*repaintTarget = btn;
+					btn->setAllowTextLines();
+
+					const auto iconWidget = Ui::CreateChild<Ui::RpWidget>(btn);
+					const auto iconBoxSize = style::ConvertScale(24);
+					iconWidget->setAttribute(Qt::WA_TransparentForMouseEvents);
+					iconWidget->resize(iconBoxSize, iconBoxSize);
+					iconWidget->show();
+					btn->sizeValue(
+					) | rpl::on_next([iconWidget, left = st::settingsButton.iconLeft](QSize sz) {
+						iconWidget->moveToLeft(
+							left,
+							(sz.height() - iconWidget->height()) / 2,
+							sz.width());
+					}, iconWidget->lifetime());
+					iconWidget->paintRequest(
+					) | rpl::on_next([iconWidget, filterIcon] {
+						auto p = QPainter(iconWidget);
+						auto hq = PainterHighQualityEnabler(p);
+						const auto box = QRectF(iconWidget->rect());
+						const auto rawW = float64(filterIcon->width());
+						const auto rawH = float64(filterIcon->height());
+						const auto inner = std::max(
+							1.0,
+							std::max(rawW, rawH) - float64(style::ConvertScale(8)));
+						const auto target = float64(style::ConvertScale(21));
+						const auto scale = std::min(1.0, target / inner);
+						p.translate(box.center());
+						p.scale(scale, scale);
+						p.translate(-rawW / 2.0, -rawH / 2.0);
+						filterIcon->paint(
+							p,
+							0,
+							0,
+							iconWidget->width(),
+							st::menuIconColor->c);
+					}, iconWidget->lifetime());
+
+					btn->toggleOn(stream->events_starting_with(bool(initial)));
+					btn->toggledChanges(
+					) | rpl::on_next([toggleBarItem, itemId, stream, btn](bool on) {
+						toggleBarItem(itemId, on, stream, btn);
+					}, btn->lifetime());
+					++added;
+				}
+				if (!added) {
+					Ui::AddDividerText(
+						rawHolder,
+						rpl::single(Loc(u"Нет пользовательских папок Telegram"_q, u"No custom Telegram folders"_q)));
+				}
+				const auto w = (rawHolder->width() > 0)
+					? rawHolder->width()
+					: (container->width() > 0 ? container->width() : st::boxWideWidth);
+				rawHolder->resizeToWidth(w);
+			};
+			rebuildFolders();
+			container->widthValue(
+			) | rpl::on_next([rawHolder](int w) {
+				if (w > 0) {
+					rawHolder->resizeToWidth(w);
+				}
+			}, rawHolder->lifetime());
+			session->data().chatsFilters().changed(
+			) | rpl::on_next([=] {
+				rebuildFolders();
+			}, rawHolder->lifetime());
+			return SectionBuilder::WidgetToAdd{
+				.widget = std::move(holder),
+				.align = style::al_justify,
+			};
+		}, [] {
+			return SearchEntry{
+				.id = u"caelestia/bar-folders-list"_q,
+				.title = Loc(u"Папки в баре"_q, u"Folders in bar"_q),
+				.keywords = { u"folders"_q, u"папки"_q, u"bar"_q },
+				.icon = { &st::menuIconShowInFolder },
+			};
+		});
+
+		builder.addSkip();
+		builder.addButton({
+			.id = u"caelestia/bar-order"_q,
+			.title = rpl::single(Loc(u"Порядок элементов Caelestia Bar"_q, u"Caelestia Bar item order"_q)),
+			.icon = { &st::menuIconSettings },
+			.onClick = [controller, state, session] {
+				if (!controller) {
+					return;
+				}
+				controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+					box->setTitle(rpl::single(Loc(u"Порядок Caelestia Bar"_q, u"Caelestia Bar order"_q)));
+					box->setWidth(st::boxWideWidth);
+					box->addRow(
+						object_ptr<Caelestia::CaelestiaBarPreviewWidget>(
+							box,
+							session,
+							state->cfg.items,
+							state->cfg.showFolderTitles,
+							state->cfg.scrollMode,
+							[state](QStringList newOrder) {
+								state->cfg.items = std::move(newOrder);
+								SaveCaelestiaBarConfig(state->cfg);
+							}),
+						QMargins(0, 6, 0, 8));
+					box->addButton(
+						rpl::single(Loc(u"Готово"_q, u"Done"_q)),
+						[=] { box->closeBox(); });
+				}));
+			},
+			.keywords = { u"order"_q, u"bar"_q, u"порядок"_q, u"drag"_q, u"preview"_q },
+		});
+		builder.addButton({
+			.id = u"caelestia/bar-reset"_q,
+			.title = rpl::single(Loc(u"Сбросить бар по умолчанию"_q, u"Reset bar to default"_q)),
+			.icon = { &st::menuIconChangeColors },
+			.onClick = [state, refreshCounter] {
+				state->cfg = DefaultCaelestiaBarConfig();
+				state->saveScheduled = false;
+				SaveCaelestiaBarConfig(state->cfg);
+				state->updating = true;
+				state->masterStream.fire(bool(state->cfg.enabled));
+				state->barShownStream.fire(bool(state->cfg.enabled));
+				state->showFolderTitlesStream.fire(bool(state->cfg.showFolderTitles));
+				state->scrollModeStream.fire(bool(state->cfg.scrollMode));
+				for (const auto &[id, stream] : state->builtinStreams) {
+					stream->fire(state->cfg.items.contains(id));
+				}
+				for (const auto &[id, stream] : state->folderStreams) {
+					stream->fire(state->cfg.items.contains(id));
+				}
+				state->updating = false;
+				refreshCounter(false);
+			},
+			.keywords = { u"reset"_q, u"bar"_q, u"сброс"_q },
+		});
+	}, state->barShownStream.events_starting_with(bool(state->cfg.enabled)));
 
 	builder.addSkip();
 }
@@ -2345,13 +3112,10 @@ void BuildGhostContent(SectionBuilder &builder) {
 		.toggled = Caelestia::GhostActiveValue(),
 		.keywords = { u"ghost"_q, u"призрак"_q, u"ayugram"_q },
 	})) {
-		ghostMaster->finishAnimating();
-		ghostMaster->toggledChanges(
-		) | rpl::filter([](bool on) {
-			return on != Caelestia::GhostActive();
-		}) | rpl::on_next([](bool on) {
-			Caelestia::SetGhostAll(on);
-		}, ghostMaster->lifetime());
+		BindSmoothToggle(
+			ghostMaster,
+			[] { return Caelestia::GhostActive(); },
+			[](bool on) { Caelestia::SetGhostAll(on); });
 	}
 
 	AddConfigToggle(builder, u"caelestia/ghost-read"_q, u"ayu_ghost_read"_q, Loc(u"Не читать сообщения"_q, u"Don't read messages"_q), { u"ghost"_q, u"read"_q });
@@ -2405,74 +3169,83 @@ void BuildDeletedContent(SectionBuilder &builder) {
 
 	AddConfigToggle(builder, u"caelestia/keep-deleted"_q, u"ayu_keep_deleted"_q, Loc(u"Сохранять удалённые сообщения"_q, u"Save deleted messages"_q), { u"deleted"_q, u"удалённые"_q });
 	AddConfigToggle(builder, u"caelestia/edit-history"_q, u"ayu_edit_history"_q, Loc(u"Сохранять историю изменений"_q, u"Save edit history"_q), { u"edit"_q, u"history"_q });
-	AddConfigToggle(builder, u"caelestia/edit-history-diff"_q, u"edit_history_diff"_q, Loc(u"Подсветка изменений (Diff) в истории"_q, u"Highlight changes (Diff) in history"_q), { u"diff"_q, u"изменения"_q }, true);
+	AddConfigToggle(
+		builder,
+		u"caelestia/edit-history-diff"_q,
+		u"edit_history_diff"_q,
+		Loc(u"Подсветка изменений (Diff) в истории"_q, u"Highlight changes (Diff) in history"_q),
+		{ u"diff"_q, u"изменения"_q },
+		true,
+		Caelestia::Config::Instance().boolChanges(u"ayu_edit_history"_q));
 	AddConfigToggle(builder, u"caelestia/save-bots"_q, u"ayu_save_bots"_q, Loc(u"Сохранять сообщения от ботов"_q, u"Save messages from bots"_q), { u"bots"_q, u"боты"_q });
 
-	builder.addSkip();
-	builder.addDivider();
-	builder.addSkip();
-	builder.addSubsectionTitle({
-		.id = u"caelestia/deleted-display-title"_q,
-		.title = rpl::single(Loc(u"Отображение в чате"_q, u"In-chat display"_q)),
-		.keywords = { u"deleted"_q, u"mark"_q, u"translucent"_q },
-	});
-
-	AddConfigToggle(builder, u"caelestia/translucent-deleted"_q, u"translucent_deleted"_q, Loc(u"Полупрозрачные удалённые сообщения"_q, u"Translucent deleted messages"_q), { u"translucent"_q, u"полупрозрачные"_q });
-
-	AddConfigPreviewSelector(
-		builder,
-		u"caelestia/deleted-mark"_q,
-		u"deleted_mark"_q,
-		Loc(u"Пометка удалённых"_q, u"Deleted mark"_q),
-		{
-			{ 0, Loc(u"Нет"_q, u"None"_q) },
-			{ 1, Loc(u"Текст"_q, u"Text"_q) },
-			{ 2, Loc(u"Корзина"_q, u"Trash"_q) },
-			{ 3, Loc(u"Крестик"_q, u"Cross"_q) },
-			{ 4, Loc(u"Глаз"_q, u"Eye"_q) },
-		},
-		{ u"deleted"_q, u"mark"_q, u"пометка"_q },
-		1,
-		92,
-		[](Painter &p, QRect rect, int value) {
-			const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 2));
-			p.setPen(QPen(st::windowBgRipple->c, 1));
-			p.setBrush(st::windowBgOver);
-			p.drawRoundedRect(card, 12, 12);
-
-			const auto translucent = Caelestia::Bool(u"translucent_deleted"_q);
-			p.save();
-			if (translucent) {
-				p.setOpacity(0.55);
-			}
-			const auto bubble = QRect(card.x() + 18, card.y() + 16, card.width() - 36, card.height() - 32);
-			p.setPen(Qt::NoPen);
-			p.setBrush(st::msgInBg);
-			p.drawRoundedRect(bubble, 12, 12);
-			p.setPen(st::historyTextInFg);
-			p.setFont(st::normalFont);
-			p.drawText(
-				bubble.adjusted(12, 8, -12, -20),
-				Qt::AlignLeft | Qt::AlignVCenter,
-				Loc(u"Удалённое сообщение"_q, u"Deleted message"_q));
-
-			QString mark;
-			switch (value) {
-			case 1: mark = Loc(u"удалено"_q, u"deleted"_q); break;
-			case 2: mark = u"🗑"_q; break;
-			case 3: mark = u"✕"_q; break;
-			case 4: mark = u"👁"_q; break;
-			default: break;
-			}
-			const auto footer = mark.isEmpty() ? u"21:47"_q : (mark + u"  21:47"_q);
-			p.setPen(st::windowSubTextFg);
-			p.setFont(st::normalFont);
-			p.drawText(
-				bubble.adjusted(12, 0, -12, -8),
-				Qt::AlignRight | Qt::AlignBottom,
-				footer);
-			p.restore();
+	builder.scope([&] {
+		builder.addSkip();
+		builder.addDivider();
+		builder.addSkip();
+		builder.addSubsectionTitle({
+			.id = u"caelestia/deleted-display-title"_q,
+			.title = rpl::single(Loc(u"Отображение в чате"_q, u"In-chat display"_q)),
+			.keywords = { u"deleted"_q, u"mark"_q, u"translucent"_q },
 		});
+
+		AddConfigToggle(builder, u"caelestia/translucent-deleted"_q, u"translucent_deleted"_q, Loc(u"Полупрозрачные удалённые сообщения"_q, u"Translucent deleted messages"_q), { u"translucent"_q, u"полупрозрачные"_q });
+
+		AddConfigPreviewSelector(
+			builder,
+			u"caelestia/deleted-mark"_q,
+			u"deleted_mark"_q,
+			Loc(u"Пометка удалённых"_q, u"Deleted mark"_q),
+			{
+				{ 0, Loc(u"Нет"_q, u"None"_q) },
+				{ 1, Loc(u"Текст"_q, u"Text"_q) },
+				{ 2, Loc(u"Корзина"_q, u"Trash"_q) },
+				{ 3, Loc(u"Крестик"_q, u"Cross"_q) },
+				{ 4, Loc(u"Глаз"_q, u"Eye"_q) },
+			},
+			{ u"deleted"_q, u"mark"_q, u"пометка"_q },
+			1,
+			92,
+			[](Painter &p, QRect rect, int value) {
+				const auto card = rect.marginsRemoved(QMargins(0, 2, 0, 2));
+				p.setPen(QPen(st::windowBgRipple->c, 1));
+				p.setBrush(st::windowBgOver);
+				p.drawRoundedRect(card, 12, 12);
+
+				const auto translucent = Caelestia::Bool(u"translucent_deleted"_q);
+				p.save();
+				if (translucent) {
+					p.setOpacity(0.55);
+				}
+				const auto bubble = QRect(card.x() + 18, card.y() + 16, card.width() - 36, card.height() - 32);
+				p.setPen(Qt::NoPen);
+				p.setBrush(st::msgInBg);
+				p.drawRoundedRect(bubble, 12, 12);
+				p.setPen(st::historyTextInFg);
+				p.setFont(st::normalFont);
+				p.drawText(
+					bubble.adjusted(12, 8, -12, -20),
+					Qt::AlignLeft | Qt::AlignVCenter,
+					Loc(u"Удалённое сообщение"_q, u"Deleted message"_q));
+
+				QString mark;
+				switch (value) {
+				case 1: mark = Loc(u"удалено"_q, u"deleted"_q); break;
+				case 2: mark = u"🗑"_q; break;
+				case 3: mark = u"✕"_q; break;
+				case 4: mark = u"👁"_q; break;
+				default: break;
+				}
+				const auto footer = mark.isEmpty() ? u"21:47"_q : (mark + u"  21:47"_q);
+				p.setPen(st::windowSubTextFg);
+				p.setFont(st::normalFont);
+				p.drawText(
+					bubble.adjusted(12, 0, -12, -8),
+					Qt::AlignRight | Qt::AlignBottom,
+					footer);
+				p.restore();
+			});
+	}, Caelestia::Config::Instance().boolChanges(u"ayu_keep_deleted"_q));
 
 	builder.addSkip();
 	builder.addDivider();
@@ -2734,13 +3507,10 @@ void BuildStreamerContent(SectionBuilder &builder) {
 		.toggled = Caelestia::Streamer::ActiveValue(),
 		.keywords = { u"streamer"_q, u"стример"_q },
 	})) {
-		streamerBtn->finishAnimating();
-		streamerBtn->toggledChanges(
-		) | rpl::filter([](bool on) {
-			return on != Caelestia::Streamer::Active();
-		}) | rpl::on_next([](bool on) {
-			Caelestia::Streamer::SetEnabled(on);
-		}, streamerBtn->lifetime());
+		BindSmoothToggle(
+			streamerBtn,
+			[] { return Caelestia::Streamer::Active(); },
+			[](bool on) { Caelestia::Streamer::SetEnabled(on); });
 	}
 
 	AddConfigToggle(builder, u"caelestia/streamer-notif-off"_q, u"streamer_notifications_off"_q, Loc(u"Отключать уведомления в режиме стримера"_q, u"Mute notifications in streamer mode"_q), { u"notifications"_q, u"streamer"_q }, true);
@@ -2979,6 +3749,7 @@ void BuildChatsContent(SectionBuilder &builder) {
 			}
 		},
 		.keywords = { u"snippets"_q, u"шаблоны"_q },
+		.shown = Caelestia::Config::Instance().boolChanges(u"snippets_enabled"_q, true),
 	});
 
 	builder.addSkip();
@@ -3128,7 +3899,50 @@ void BuildMediaContent(SectionBuilder &builder) {
 		},
 		{ u"sticker"_q, u"time"_q },
 		0);
-	AddConfigToggle(builder, u"caelestia/unlimited-stickers"_q, u"unlimited_recent_stickers"_q, Loc(u"Увеличить лимит недавних стикеров (200 вместо 20)"_q, u"Increase recent stickers limit (200 instead of 20)"_q), { u"stickers"_q, u"200"_q }, true);
+	AddConfigSelector(
+		builder,
+		u"caelestia/faved-stickers-limit"_q,
+		u"faved_stickers_limit"_q,
+		Loc(u"Лимит избранных стикеров"_q, u"Favorite stickers limit"_q),
+		{
+			{ 0, Loc(u"По умолчанию (сервер)"_q, u"Default (server)"_q) },
+			{ 20, u"20"_q },
+			{ 50, u"50"_q },
+			{ 100, u"100"_q },
+			{ 500, u"500"_q },
+			{ -1, Loc(u"Без лимита (∞)"_q, u"Unlimited (∞)"_q) },
+		},
+		{ u"sticker"_q, u"stickers"_q, u"faved"_q, u"favorite"_q, u"избранные"_q },
+		0);
+	AddConfigSelector(
+		builder,
+		u"caelestia/recent-stickers-limit"_q,
+		u"recent_stickers_limit"_q,
+		Loc(u"Лимит недавних стикеров"_q, u"Recent stickers limit"_q),
+		{
+			{ 0, Loc(u"По умолчанию (20)"_q, u"Default (20)"_q) },
+			{ 50, u"50"_q },
+			{ 100, u"100"_q },
+			{ 200, u"200"_q },
+			{ 500, u"500"_q },
+			{ -1, Loc(u"Без лимита (∞)"_q, u"Unlimited (∞)"_q) },
+		},
+		{ u"sticker"_q, u"stickers"_q, u"recent"_q, u"недавние"_q, u"200"_q },
+		200);
+	builder.addDividerText(rpl::single(Loc(
+		u"Стикеры сверх серверного лимита Telegram сохраняются локально на этом устройстве."_q,
+		u"Stickers beyond Telegram's server limit are saved locally on this device."_q)));
+	AddConfigSelector(
+		builder,
+		u"caelestia/profile-gifts-style"_q,
+		u"profile_gifts_style"_q,
+		Loc(u"Отображение подарков в профиле"_q, u"Profile gifts display style"_q),
+		{
+			{ 1, Loc(u"Новый iOS (3D-орбиты и капли)"_q, u"New iOS (3D glass orbits)"_q) },
+			{ 0, Loc(u"Классический (Telegram Desktop)"_q, u"Classic (Telegram Desktop)"_q) },
+		},
+		{ u"gifts"_q, u"ios"_q, u"profile"_q, u"подарки"_q, u"профиль"_q, u"орбиты"_q },
+		1);
 	AddConfigToggle(builder, u"caelestia/profile-music-cover"_q, u"profile_music_cover"_q, Loc(u"Обложка трека в профиле"_q, u"Track cover in profile"_q), { u"music"_q, u"cover"_q }, true);
 
 	builder.addButton({
@@ -3273,6 +4087,12 @@ void BuildTranslateContent(SectionBuilder &builder) {
 			}));
 		},
 		.keywords = { u"deepl"_q, u"translate"_q, u"key"_q },
+		.shown = Caelestia::Config::Instance().intChanges(
+			u"translate_provider"_q,
+			0
+		) | rpl::map([](int provider) {
+			return provider == 4;
+		}) | rpl::distinct_until_changed(),
 	});
 	AddConfigToggle(builder, u"caelestia/translate-follow"_q, u"translate_follow_app"_q, Loc(u"Язык перевода следует за языком клиента"_q, u"Translation language follows client language"_q), { u"translate"_q, u"language"_q });
 	AddConfigToggle(builder, u"caelestia/filter-zalgo"_q, u"filter_zalgo"_q, Loc(u"Фильтр Zalgo-текста и невидимых символов"_q, u"Filter Zalgo text & invisible characters"_q), { u"zalgo"_q, u"фильтр"_q }, true);
@@ -3290,8 +4110,7 @@ void BuildTranslateContent(SectionBuilder &builder) {
 			.keywords = { u"translate"_q, u"button"_q },
 		});
 		if (btnBtn) {
-			btnBtn->finishAnimating();
-			const auto last = btnBtn->lifetime().make_state<bool>(
+			const auto last = std::make_shared<bool>(
 				Core::App().settings().translateButtonEnabled());
 			const auto syncTranslate = [=] {
 				const auto current = Core::App().settings().translateButtonEnabled();
@@ -3310,14 +4129,14 @@ void BuildTranslateContent(SectionBuilder &builder) {
 				}
 				return base::EventFilterResult::Continue;
 			});
-			btnBtn->toggledChanges(
-			) | rpl::filter([](bool on) {
-				return on != Core::App().settings().translateButtonEnabled();
-			}) | rpl::on_next([last](bool on) {
-				*last = on;
-				Core::App().settings().setTranslateButtonEnabled(on);
-				Core::App().saveSettingsDelayed();
-			}, btnBtn->lifetime());
+			BindSmoothToggle(
+				btnBtn,
+				[] { return Core::App().settings().translateButtonEnabled(); },
+				[last](bool on) {
+					*last = on;
+					Core::App().settings().setTranslateButtonEnabled(on);
+					Core::App().saveSettingsDelayed();
+				});
 		}
 
 		const auto chatBtn = builder.addButton({
@@ -3328,12 +4147,13 @@ void BuildTranslateContent(SectionBuilder &builder) {
 			.keywords = { u"translate"_q, u"chat"_q },
 		});
 		if (chatBtn) {
-			chatBtn->finishAnimating();
-			chatBtn->toggledChanges(
-			) | rpl::on_next([](bool on) {
-				Core::App().settings().setTranslateChatEnabled(on);
-				Core::App().saveSettingsDelayed();
-			}, chatBtn->lifetime());
+			BindSmoothToggle(
+				chatBtn,
+				[] { return Core::App().settings().translateChatEnabled(); },
+				[](bool on) {
+					Core::App().settings().setTranslateChatEnabled(on);
+					Core::App().saveSettingsDelayed();
+				});
 		}
 	}
 
@@ -3373,14 +4193,92 @@ void BuildProfilesContent(SectionBuilder &builder) {
 			{ 1, Loc(u"Текст «Скрытый номер»"_q, u"«Hidden number» text"_q) },
 		},
 		{ u"phone"_q, u"spoiler"_q },
-		0);
+		0,
+		Caelestia::Config::Instance().boolChanges(u"hide_phone"_q));
 
 	builder.addSkip();
 }
 
 void BuildSystemContent(SectionBuilder &builder) {
 	const auto controller = builder.controller();
+	const auto session = builder.session();
 
+	builder.addSkip();
+	builder.addSubsectionTitle({
+		.id = u"caelestia/system-accounts-network"_q,
+		.title = rpl::single(Loc(u"Аккаунты и сеть"_q, u"Accounts & network"_q)),
+		.keywords = {
+			u"accounts"_q,
+			u"multiaccount"_q,
+			u"proxy"_q,
+			u"network"_q,
+			u"аккаунты"_q,
+			u"прокси"_q,
+			u"сеть"_q,
+		},
+	});
+
+	AddConfigSelector(
+		builder,
+		u"caelestia/max-accounts"_q,
+		u"max_accounts"_q,
+		Loc(u"Лимит аккаунтов"_q, u"Account limit"_q),
+		{
+			{ 3, u"3"_q },
+			{ 6, u"6"_q },
+			{ 10, u"10"_q },
+			{ 16, u"16"_q },
+		},
+		{ u"accounts"_q, u"multiaccount"_q, u"limit"_q, u"аккаунты"_q, u"лимит"_q },
+		10);
+
+	const auto accountKey = QString::number(session->userId().bare);
+	builder.addButton({
+		.id = u"caelestia/account-proxy"_q,
+		.title = rpl::single(Loc(
+			u"Прокси для текущего аккаунта"_q,
+			u"Per-account proxy"_q)),
+		.icon = { &st::menuIconNetwork },
+		.label = Caelestia::Config::Instance().stringChanges(
+			u"account_proxies_json"_q
+		) | rpl::map([accountKey](const QString &raw) {
+			const auto doc = QJsonDocument::fromJson(raw.toUtf8());
+			if (doc.isObject()) {
+				const auto entry = doc.object().value(accountKey).toObject();
+				const auto mode = entry.value(u"mode"_q).toString();
+				if (mode == u"disabled"_q) {
+					return Loc(u"Напрямую"_q, u"Direct"_q);
+				} else if (mode == u"custom"_q) {
+					const auto host = entry.value(u"host"_q).toString();
+					const auto port = entry.value(u"port"_q).toInt();
+					if (!host.isEmpty() && port > 0) {
+						return host + u":"_q + QString::number(port);
+					}
+					return Loc(u"Свой"_q, u"Custom"_q);
+				}
+			}
+			return Loc(u"Глобальный"_q, u"Global"_q);
+		}),
+		.onClick = [controller, session] {
+			if (!controller) {
+				return;
+			}
+			controller->show(
+				ProxiesBoxController::CreateOwningBox(&session->account()));
+		},
+		.keywords = {
+			u"proxy"_q,
+			u"account"_q,
+			u"connection"_q,
+			u"network"_q,
+			u"прокси"_q,
+			u"аккаунт"_q,
+			u"сеть"_q,
+		},
+	});
+
+	builder.addSkip();
+	builder.addDivider();
 	builder.addSkip();
 	builder.addSubsectionTitle({
 		.id = u"caelestia/system-updates"_q,
@@ -3399,13 +4297,10 @@ void BuildSystemContent(SectionBuilder &builder) {
 				false),
 			.keywords = { u"update"_q, u"auto"_q, u"обновление"_q },
 		})) {
-		autoUpdateBtn->finishAnimating();
-		autoUpdateBtn->toggledChanges(
-		) | rpl::filter([](bool on) {
-			return on != Caelestia::AutoUpdateEnabled();
-		}) | rpl::on_next([](bool on) {
-			Caelestia::SetAutoUpdateEnabled(on);
-		}, autoUpdateBtn->lifetime());
+		BindSmoothToggle(
+			autoUpdateBtn,
+			[] { return Caelestia::AutoUpdateEnabled(); },
+			[](bool on) { Caelestia::SetAutoUpdateEnabled(on); });
 	}
 
 	builder.addButton({
@@ -3630,7 +4525,8 @@ void BuildInnovationsContent(SectionBuilder &builder) {
 			{ 50, u"50%"_q },
 		},
 		{ u"ducking"_q, u"volume"_q },
-		20);
+		20,
+		Caelestia::Config::Instance().boolChanges(u"audio_ducking"_q));
 	AddConfigToggle(builder, u"caelestia/adaptive-accent"_q, u"adaptive_chat_accent"_q, Loc(u"Адаптивный цвет акцента под аватарку чата"_q, u"Adaptive accent color from chat avatar"_q), { u"adaptive"_q, u"accent"_q, u"md3"_q });
 	AddConfigToggle(builder, u"caelestia/strip-exif"_q, u"strip_exif"_q, Loc(u"Вырезать EXIF / GPS метаданные при отправке фото"_q, u"Strip EXIF / GPS metadata when sending photos"_q), { u"exif"_q, u"gps"_q }, true);
 	AddConfigToggle(builder, u"caelestia/auto-convert"_q, u"auto_convert_media"_q, Loc(u"Авто-конвертация MKV/WAV/BMP через ffmpeg"_q, u"Auto-convert MKV/WAV/BMP via ffmpeg"_q), { u"ffmpeg"_q, u"convert"_q });
@@ -4529,6 +5425,9 @@ const auto kStreamerMeta = BuildHelper({
 				u"иконка"_q,
 				u"прозрачность"_q,
 				u"шрифт"_q,
+				u"wide"_q,
+				u"bubbles"_q,
+				u"баблы"_q,
 			},
 		},
 		{
@@ -4718,6 +5617,10 @@ const auto kStreamerMeta = BuildHelper({
 				u"ipc"_q,
 				u"hyprland"_q,
 				u"dnd"_q,
+				u"accounts"_q,
+				u"proxy"_q,
+				u"аккаунты"_q,
+				u"прокси"_q,
 				u"sound"_q,
 				u"звук"_q,
 				u"reset"_q,

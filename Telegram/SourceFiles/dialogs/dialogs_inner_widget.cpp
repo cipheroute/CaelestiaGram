@@ -1599,6 +1599,8 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 		? (_menuRow.key
 			|| _chatPreviewRow.key
 			|| (isPressed() ? (_pressed != nullptr) : (_selected != nullptr))
+			|| (_collapsedSelected >= 0)
+			|| (_collapsedPressed >= 0)
 			|| (_communitySelected >= 0)
 			|| (_communityPressed >= 0))
 		: (_menuRow.key
@@ -5842,7 +5844,8 @@ bool InnerWidget::needCollapsedRowsRefresh() const {
 	const auto collapsedHasArchive = !_collapsedRows.empty()
 		&& (_collapsedRows.back()->folder != nullptr);
 	const auto archiveIsCollapsed = (archive != nullptr)
-		&& session().settings().archiveCollapsed();
+		&& session().settings().archiveCollapsed()
+		&& !_filterId;
 	const auto archiveIsInMainMenu = (archive != nullptr)
 		&& session().settings().archiveInMainMenu();
 	return archiveIsInMainMenu

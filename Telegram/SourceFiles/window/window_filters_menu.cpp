@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/choose_filter_box.h"
 #include "boxes/premium_limits_box.h"
 #include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_local_folders.h"
 #include "caelestia/caelestia_streamer.h"
 #include "caelestia/caelestia_theme.h"
 #include "core/application.h"
@@ -68,6 +69,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/style/style_core.h"
 
 #include "styles/style_dialogs.h"
+#include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_widgets.h"
 #include "styles/style_window.h"
@@ -1102,18 +1104,12 @@ void FiltersMenu::refresh() {
 	const auto hasAll = !hideAll && ranges::any_of(
 		filters->list(),
 		[](const auto &f) { return !f.id(); });
-	const auto visibleCount = int(ranges::count_if(
-		filters->list(),
-		[&](const auto &f) { return f.id() || !hideAll; }));
-	const auto maxLimit = (hasAll && reorderAll ? 1 : 0)
-		+ Data::PremiumLimits(&_session->session()).dialogFiltersCurrent();
-	const auto premiumFrom = (reorderAll || !hasAll ? 0 : 1) + maxLimit;
+	const auto serverLimit = Data::PremiumLimits(
+		&_session->session()
+	).dialogFiltersCurrent();
 	if (hasAll && !reorderAll) {
 		_reorder->addPinnedInterval(0, 1);
 	}
-	_reorder->addPinnedInterval(
-		premiumFrom,
-		std::max(1, visibleCount - premiumFrom));
 
 	// Remember which folder holds keyboard focus so the roving Tab-stop can be
 	// re-established on its replacement after the rebuild: the new buttons are
@@ -1141,11 +1137,29 @@ void FiltersMenu::refresh() {
 	const auto withIcons = (tabsMode() != Mode::TextOnly);
 	_titleIconsLifetime.destroy();
 	auto demoFolderIdx = 0;
+	auto serverFoldersSeen = 0;
+	auto visibleIndex = 0;
+	auto lockedRunStart = -1;
 	for (const auto &filter : filters->list()) {
 		if (!filter.id() && hideAll) {
 			continue;
 		}
-		const auto nextIsLocked = (now.size() >= premiumFrom);
+		auto nextIsLocked = false;
+		if (filter.id() && !filter.isLocal()) {
+			++serverFoldersSeen;
+			nextIsLocked = (serverFoldersSeen > serverLimit);
+		}
+		if (nextIsLocked) {
+			if (lockedRunStart < 0) {
+				lockedRunStart = visibleIndex;
+			}
+		} else if (lockedRunStart >= 0) {
+			_reorder->addPinnedInterval(
+				lockedRunStart,
+				visibleIndex - lockedRunStart);
+			lockedRunStart = -1;
+		}
+		++visibleIndex;
 		if (nextIsLocked && (currentFilter == filter.id())) {
 			auto fallback = FilterId(0);
 			if (hideAll) {
@@ -1185,6 +1199,11 @@ void FiltersMenu::refresh() {
 			false,
 			&titleIcon);
 		now.emplace(filter.id(), std::move(button));
+	}
+	if (lockedRunStart >= 0) {
+		_reorder->addPinnedInterval(
+			lockedRunStart,
+			visibleIndex - lockedRunStart);
 	}
 	_filters = std::move(now);
 	// Re-establish the list's Tab-stop on the folder that was focused (if it
@@ -1644,6 +1663,23 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 		addAction({
 			.text = tr::lng_filters_context_remove(tr::now),
 			.handler = crl::guard(&_outer, [=, this] {
+				if (Caelestia::IsLocalFolderId(id)) {
+					_session->window().show(Ui::MakeConfirmBox({
+						.text = rpl::single(Caelestia::Loc(
+							u"Локальная папка будет удалена. Чаты останутся на месте."_q,
+							u"This will remove the local folder. Your chats will not be deleted."_q)),
+						.confirmed = [session = &_session->session(), id](
+								Fn<void()> &&close) {
+							close();
+							session->data().chatsFilters().remove(id);
+						},
+						.confirmText = rpl::single(Caelestia::Loc(
+							u"Удалить"_q,
+							u"Remove"_q)),
+						.confirmStyle = &st::attentionBoxButton,
+					}));
+					return;
+				}
 				_removeApi.request(base::make_weak(&_outer), _session, id);
 			}),
 			.icon = &st::menuIconDeleteAttention,

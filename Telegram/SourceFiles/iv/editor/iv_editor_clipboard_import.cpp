@@ -822,7 +822,11 @@ bool MimeDataHasRichStructure(
 		return true;
 	}
 	const auto imported = BlocksFromMimeData(session, data, limits, 0);
-	return imported && RichBlocksCarryStructure(imported->blocks);
+	return imported
+		&& (RichBlocksCarryStructure(imported->blocks)
+			|| (!imported->blocks.empty()
+				&& data->hasHtml()
+				&& data->html().contains(RichExportGeneratorMarker())));
 }
 
 bool TextHasMarkdownStructure(

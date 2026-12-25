@@ -1256,14 +1256,22 @@ void AddSaveRichHtmlAction(
 		not_null<Ui::PopupMenu*> menu,
 		const ContextMenuRequest &request,
 		not_null<ListWidget*> list) {
-	if (!request.overSelection || request.selectedItems.empty()) {
+	if (request.overSelection && !request.selectedItems.empty()) {
+		Iv::AddSaveRichMessageHtmlAction(
+			menu,
+			request.navigation->parentController(),
+			request.selectedItems,
+			list);
 		return;
 	}
-	Iv::AddSaveRichMessageHtmlAction(
-		menu,
-		request.navigation->parentController(),
-		request.selectedItems,
-		list);
+	if (request.selectedItems.empty()
+		&& request.item
+		&& !list->hasCopyRestriction(request.item)) {
+		Iv::AddSaveRichMessageHtmlAction(
+			menu,
+			request.navigation->parentController(),
+			request.item);
+	}
 }
 
 void AddExportSelectedHtmlAction(

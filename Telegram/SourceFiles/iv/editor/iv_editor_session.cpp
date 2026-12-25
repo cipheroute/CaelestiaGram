@@ -689,7 +689,8 @@ public:
 			Api::SendAction action,
 			std::optional<TextWithTags> fieldTextOverride,
 			Fn<void()> fieldMigratedOverride,
-			base::weak_ptr<Window::SessionController> controller) {
+			base::weak_ptr<Window::SessionController> controller,
+			std::shared_ptr<QMimeData> initialPaste = nullptr) {
 		const auto session = &item->history()->session();
 		if (ActivateEditWindow(session, item->fullId())) {
 			return;
@@ -709,7 +710,7 @@ public:
 			std::move(page),
 			std::move(action),
 			{},
-			{},
+			ComposeBoxOptions{ .initialPaste = std::move(initialPaste) },
 			EditedItemSnapshot{
 				.item = item,
 				.inlinePage = item->richPage(),
@@ -5068,13 +5069,15 @@ void ShowEditFromFieldBox(
 		not_null<HistoryItem*> item,
 		Api::SendAction action,
 		std::optional<TextWithTags> fieldTextOverride,
-		Fn<void()> fieldMigratedOverride) {
+		Fn<void()> fieldMigratedOverride,
+		std::shared_ptr<QMimeData> initialPaste) {
 	ArticleSession::ShowEditFromField(
 		item,
 		std::move(action),
 		std::move(fieldTextOverride),
 		std::move(fieldMigratedOverride),
-		base::make_weak(controller));
+		base::make_weak(controller),
+		std::move(initialPaste));
 }
 
 bool IsComposeBoxOpen(

@@ -38,6 +38,7 @@ struct ProxyData {
 
 	std::vector<QString> resolvedIPs;
 	crl::time resolvedExpireAt = 0;
+	bool bypassGlobalProxy = false;
 
 	// A WEB proxy address is a hostname with an optional base path, like
 	// `proxy.example.com` or `proxy.example.com/my-super-app`, so that a

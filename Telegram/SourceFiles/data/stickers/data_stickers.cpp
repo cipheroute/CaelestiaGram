@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "caelestia/caelestia_config.h"
 
+#include <limits>
+
 #include "api/api_hash.h"
 #include "apiwrap.h"
 #include "base/unixtime.h"
@@ -364,6 +366,31 @@ void Stickers::incrementSticker(not_null<DocumentData*> document) {
 		writeRecentStickers = true;
 	}
 
+	const auto recentLimit = Caelestia::RecentStickersLimit(
+		session().serverConfig().stickersRecentLimit);
+	if (recentLimit < std::numeric_limits<int>::max()
+		&& int(set->stickers.size()) > recentLimit) {
+		while (int(set->stickers.size()) > recentLimit) {
+			const auto removing = set->stickers.back();
+			set->stickers.pop_back();
+			if (set->dates.size() > set->stickers.size()) {
+				set->dates.pop_back();
+			}
+			for (auto i = set->emoji.begin(); i != set->emoji.end();) {
+				const auto idx = i->second.indexOf(removing);
+				if (idx >= 0) {
+					i->second.removeAt(idx);
+					if (i->second.empty()) {
+						i = set->emoji.erase(i);
+						continue;
+					}
+				}
+				++i;
+			}
+		}
+		writeRecentStickers = true;
+	}
+
 	// Remove that sticker from old recent, now it is in cloud recent stickers.
 	bool writeOldRecent = false;
 	auto &recent = getRecentPack();
@@ -375,9 +402,8 @@ void Stickers::incrementSticker(not_null<DocumentData*> document) {
 		}
 	}
 	while (!recent.isEmpty()
-		&& (set->stickers.size() + recent.size()
-			> Caelestia::RecentStickersLimit(
-				session().serverConfig().stickersRecentLimit))) {
+		&& (recentLimit < std::numeric_limits<int>::max())
+		&& (int64(set->stickers.size()) + int64(recent.size()) > int64(recentLimit))) {
 		writeOldRecent = true;
 		recent.pop_back();
 	}
@@ -618,26 +644,32 @@ void Stickers::checkFavedLimit(
 		std::shared_ptr<ChatHelpers::Show> show) {
 	const auto session = &_owner->session();
 	const auto limits = Data::PremiumLimits(session);
-	if (set.stickers.size() <= limits.stickersFavedCurrent()) {
+	const auto limit = Caelestia::FavedStickersLimit(
+		limits.stickersFavedCurrent());
+	if (int(set.stickers.size()) <= limit) {
 		return;
 	}
-	auto removing = set.stickers.back();
-	set.stickers.pop_back();
-	for (auto i = set.emoji.begin(); i != set.emoji.end();) {
-		auto index = i->second.indexOf(removing);
-		if (index >= 0) {
-			i->second.removeAt(index);
-			if (i->second.empty()) {
-				i = set.emoji.erase(i);
-				continue;
+	while (int(set.stickers.size()) > limit) {
+		auto removing = set.stickers.back();
+		set.stickers.pop_back();
+		for (auto i = set.emoji.begin(); i != set.emoji.end();) {
+			auto index = i->second.indexOf(removing);
+			if (index >= 0) {
+				i->second.removeAt(index);
+				if (i->second.empty()) {
+					i = set.emoji.erase(i);
+					continue;
+				}
 			}
+			++i;
 		}
-		++i;
 	}
-	MaybeShowPremiumToast(
-		std::move(show),
-		FaveStickersToast(limits),
-		LimitsPremiumRef("stickers_faved"));
+	if (!Caelestia::IsFavedStickersExpanded()) {
+		MaybeShowPremiumToast(
+			std::move(show),
+			FaveStickersToast(limits),
+			LimitsPremiumRef("stickers_faved"));
+	}
 }
 
 void Stickers::pushFavedToFront(
@@ -944,9 +976,24 @@ void Stickers::specialSetReceived(
 		const QVector<MTPint> &usageDates) {
 	auto &sets = setsRef();
 	auto it = sets.find(setId);
+	const auto preserveFaved = (setId == FavedSetId)
+		&& Caelestia::IsFavedStickersExpanded();
+	const auto preserveRecent = (setId == CloudRecentSetId)
+		&& Caelestia::IsRecentStickersExpanded();
+	const auto preserveLocal = preserveFaved || preserveRecent;
+	auto prevStickers = StickersPack();
+	auto prevDates = std::vector<TimeId>();
+	auto prevEmoji = base::flat_map<EmojiPtr, StickersPack>();
+	if (preserveLocal && it != sets.cend()) {
+		prevStickers = it->second->stickers;
+		prevDates = it->second->dates;
+		prevEmoji = it->second->emoji;
+	}
 
 	if (items.isEmpty()) {
-		if (it != sets.cend()) {
+		if (preserveLocal && !prevStickers.isEmpty()) {
+			// Keep locally preserved stickers beyond Telegram's server list.
+		} else if (it != sets.cend()) {
 			sets.erase(it);
 		}
 	} else {
@@ -1013,9 +1060,60 @@ void Stickers::specialSetReceived(
 		}
 
 		if (pack.isEmpty()) {
-			sets.erase(it);
+			if (!preserveLocal || prevStickers.isEmpty()) {
+				sets.erase(it);
+			}
 		} else {
 			setPackAndEmoji(*set, std::move(pack), std::move(dates), packs);
+			if (preserveLocal && !prevStickers.isEmpty()) {
+				const auto effectiveLimit = preserveFaved
+					? Caelestia::FavedStickersLimit(
+						Data::PremiumLimits(&session()).stickersFavedCurrent())
+					: Caelestia::RecentStickersLimit(
+						session().serverConfig().stickersRecentLimit);
+				auto seen = base::flat_set<not_null<DocumentData*>>();
+				for (const auto doc : std::as_const(set->stickers)) {
+					seen.emplace(doc);
+				}
+				const auto prevHasDates
+					= (prevDates.size() == prevStickers.size());
+				const auto curHasDates
+					= (set->dates.size() == set->stickers.size());
+				for (auto idx = 0; idx < prevStickers.size(); ++idx) {
+					if (int(set->stickers.size()) >= effectiveLimit) {
+						break;
+					}
+					const auto doc = prevStickers[idx];
+					if (!seen.emplace(doc).second) {
+						continue;
+					}
+					set->stickers.push_back(doc);
+					if (curHasDates) {
+						set->dates.push_back(
+							prevHasDates ? prevDates[idx] : TimeId(0));
+					}
+					auto restoredEmoji = false;
+					for (const auto &[emoji, list] : prevEmoji) {
+						if (list.contains(doc)) {
+							auto &target = set->emoji[emoji];
+							if (!target.contains(doc)) {
+								target.push_back(doc);
+							}
+							restoredEmoji = true;
+						}
+					}
+					if (!restoredEmoji) {
+						if (const auto emojiList = getEmojiListFromSet(doc)) {
+							for (const auto &emoji : *emojiList) {
+								auto &target = set->emoji[emoji];
+								if (!target.contains(doc)) {
+									target.push_back(doc);
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 
 		if (writeRecent) {
@@ -1025,12 +1123,14 @@ void Stickers::specialSetReceived(
 
 	switch (setId) {
 	case CloudRecentSetId: {
-		const auto counted = Api::CountRecentStickersHash(&session());
-		if (counted != hash) {
-			LOG(("API Error: "
-				"received recent stickers hash %1 while counted hash is %2"
-				).arg(hash
-				).arg(counted));
+		if (!preserveRecent) {
+			const auto counted = Api::CountRecentStickersHash(&session());
+			if (counted != hash) {
+				LOG(("API Error: "
+					"received recent stickers hash %1 while counted hash is %2"
+					).arg(hash
+					).arg(counted));
+			}
 		}
 		session().local().writeRecentStickers();
 	} break;
@@ -1046,12 +1146,14 @@ void Stickers::specialSetReceived(
 		session().local().writeRecentMasks();
 	} break;
 	case FavedSetId: {
-		const auto counted = Api::CountFavedStickersHash(&session());
-		if (counted != hash) {
-			LOG(("API Error: "
-				"received faved stickers hash %1 while counted hash is %2"
-				).arg(hash
-				).arg(counted));
+		if (!preserveFaved) {
+			const auto counted = Api::CountFavedStickersHash(&session());
+			if (counted != hash) {
+				LOG(("API Error: "
+					"received faved stickers hash %1 while counted hash is %2"
+					).arg(hash
+					).arg(counted));
+			}
 		}
 		session().local().writeFavedStickers();
 	} break;

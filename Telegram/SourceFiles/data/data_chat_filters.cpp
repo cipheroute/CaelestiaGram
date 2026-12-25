@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_text_entities.h"
 #include "apiwrap.h"
+#include "caelestia/caelestia_local_folders.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_folder.h"
@@ -292,6 +293,10 @@ FilterId ChatFilter::id() const {
 	return _id;
 }
 
+bool ChatFilter::isLocal() const {
+	return Caelestia::IsLocalFolderId(_id);
+}
+
 const TextWithEntities &ChatFilter::titleText() const {
 	return _title;
 }
@@ -391,7 +396,10 @@ ChatFilters::ChatFilters(not_null<Session*> owner)
 : _owner(owner)
 , _moreChatsTimer([=] { checkLoadMoreChatsLists(); }) {
 	_list.emplace_back();
-	crl::on_main(&owner->session(), [=] { load(); });
+	crl::on_main(&owner->session(), [=] {
+		ensureLocalFoldersLoaded();
+		load();
+	});
 }
 
 ChatFilters::~ChatFilters() = default;
@@ -399,15 +407,12 @@ ChatFilters::~ChatFilters() = default;
 not_null<Dialogs::MainList*> ChatFilters::chatsList(FilterId filterId) {
 	auto &pointer = _chatsLists[filterId];
 	if (!pointer) {
-		auto limit = rpl::single(rpl::empty_value()) | rpl::then(
-			_owner->session().appConfig().refreshed()
-		) | rpl::map([=] {
-			return _owner->pinnedChatsLimit(filterId);
-		});
 		pointer = std::make_unique<Dialogs::MainList>(
 			&_owner->session(),
 			filterId,
-			_owner->maxPinnedChatsLimitValue(filterId));
+			Caelestia::IsLocalFolderId(filterId)
+				? rpl::single(Caelestia::kLocalFolderChatsLimit)
+				: _owner->maxPinnedChatsLimitValue(filterId));
 	}
 	return pointer.get();
 }
@@ -452,7 +457,10 @@ void ChatFilters::load(bool force) {
 		_loadRequestId = 0;
 	}).fail([=] {
 		_loadRequestId = 0;
-		if (_reloading) {
+		ensureLocalFoldersLoaded();
+		const auto hasLocal = ranges::any_of(_list, &ChatFilter::isLocal);
+		if (_reloading || (hasLocal && !_loaded)) {
+			_loaded = true;
 			_reloading = false;
 			_listChanged.fire({});
 		}
@@ -489,10 +497,16 @@ void ChatFilters::requestToggleTags(bool value, Fn<void()> fail) {
 }
 
 void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
+	const auto hadLocalLoaded = _localFoldersLoaded;
+	ensureLocalFoldersLoaded();
 	auto position = 0;
-	auto changed = false;
+	auto changed = !hadLocalLoaded
+		&& ranges::any_of(_list, &ChatFilter::isLocal);
 	for (const auto &filter : list) {
 		auto parsed = ChatFilter::FromTL(filter, _owner);
+		if (parsed.isLocal()) {
+			continue;
+		}
 		const auto b = begin(_list) + position;
 		const auto e = end(_list);
 		const auto i = ranges::find(b, e, parsed.id(), &ChatFilter::id);
@@ -511,11 +525,18 @@ void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
 		++position;
 	}
 	while (position < _list.size()) {
+		if (_list[position].isLocal()) {
+			++position;
+			continue;
+		}
 		applyRemove(position);
 		changed = true;
 	}
 	if (!ranges::contains(begin(_list), end(_list), 0, &ChatFilter::id)) {
 		_list.insert(begin(_list), ChatFilter());
+	}
+	if (reapplyLocalOrder()) {
+		changed = true;
 	}
 	if (changed || !_loaded || _reloading) {
 		_loaded = true;
@@ -547,6 +568,9 @@ void ChatFilters::apply(const MTPUpdate &update) {
 ChatFilterLink ChatFilters::add(
 		FilterId id,
 		const MTPExportedChatlistInvite &update) {
+	if (Caelestia::IsLocalFolderId(id)) {
+		return {};
+	}
 	const auto i = ranges::find(_list, id, &ChatFilter::id);
 	if (i == end(_list) || !i->chatlist()) {
 		LOG(("Api Error: "
@@ -585,6 +609,9 @@ void ChatFilters::edit(
 		FilterId id,
 		const QString &url,
 		const QString &title) {
+	if (Caelestia::IsLocalFolderId(id)) {
+		return;
+	}
 	auto &links = _chatlistLinks[id];
 	const auto i = ranges::find(links, url, &ChatFilterLink::url);
 	if (i != end(links)) {
@@ -608,6 +635,9 @@ void ChatFilters::edit(
 }
 
 void ChatFilters::destroy(FilterId id, const QString &url) {
+	if (Caelestia::IsLocalFolderId(id)) {
+		return;
+	}
 	auto &links = _chatlistLinks[id];
 	const auto i = ranges::find(links, url, &ChatFilterLink::url);
 	if (i != end(links)) {
@@ -636,6 +666,9 @@ rpl::producer<std::vector<ChatFilterLink>> ChatFilters::chatlistLinks(
 }
 
 void ChatFilters::reloadChatlistLinks(FilterId id) {
+	if (Caelestia::IsLocalFolderId(id)) {
+		return;
+	}
 	const auto api = &_owner->session().api();
 	api->request(_linksRequestId).cancel();
 	_linksRequestId = api->request(MTPchatlists_GetExportedInvites(
@@ -656,11 +689,28 @@ void ChatFilters::set(ChatFilter filter) {
 	if (!filter.id()) {
 		return;
 	}
-	const auto i = ranges::find(_list, filter.id(), &ChatFilter::id);
+	const auto isLocal = filter.isLocal();
+	if (isLocal) {
+		ensureLocalFoldersLoaded();
+		filter = filter.withChatlist(false, false);
+	}
+	const auto id = filter.id();
+	const auto i = ranges::find(_list, id, &ChatFilter::id);
+	auto updated = false;
 	if (i == end(_list)) {
 		applyInsert(std::move(filter), _list.size());
-		_listChanged.fire({});
+		updated = true;
+		if (isLocal && !_localOrder.empty()
+				&& !ranges::contains(_localOrder, id)) {
+			_localOrder.push_back(id);
+		}
 	} else if (applyChange(*i, std::move(filter))) {
+		updated = true;
+	}
+	if (isLocal) {
+		saveLocalFoldersToDisk();
+	}
+	if (updated) {
 		_listChanged.fire({});
 	}
 }
@@ -679,7 +729,14 @@ void ChatFilters::remove(FilterId id) {
 	if (i == end(_list)) {
 		return;
 	}
+	const auto wasLocal = i->isLocal();
 	applyRemove(i - begin(_list));
+	if (wasLocal) {
+		_localOrder.erase(
+			ranges::remove(_localOrder, id),
+			end(_localOrder));
+		saveLocalFoldersToDisk();
+	}
 	_listChanged.fire({});
 }
 
@@ -691,6 +748,15 @@ void ChatFilters::moveAllToFront() {
 		_list.erase(i);
 	}
 	_list.insert(begin(_list), ChatFilter());
+	if (!_localOrder.empty()) {
+		_localOrder.erase(
+			ranges::remove(_localOrder, FilterId(0)),
+			end(_localOrder));
+		_localOrder.insert(begin(_localOrder), FilterId(0));
+		if (ranges::any_of(_list, &ChatFilter::isLocal)) {
+			saveLocalFoldersToDisk();
+		}
+	}
 }
 
 void ChatFilters::applyRemove(int position) {
@@ -769,7 +835,7 @@ bool ChatFilters::applyChange(ChatFilter &filter, ChatFilter &&updated) {
 		if (const auto folder = _owner->folderLoaded(Data::Folder::kId)) {
 			feedList(folder->chatsList());
 		}
-		if (exceptionsChanged && !filter.always().empty()) {
+		if (exceptionsChanged && !filter.always().empty() && !filter.isLocal()) {
 			_exceptionsToLoad.push_back(id);
 			Ui::PostponeCall(&_owner->session(), [=] {
 				_owner->session().api().requestMoreDialogsIfNeeded();
@@ -797,17 +863,27 @@ bool ChatFilters::applyChange(ChatFilter &filter, ChatFilter &&updated) {
 }
 
 bool ChatFilters::applyOrder(const QVector<MTPint> &order) {
-	if (order.size() != _list.size()) {
-		return false;
-	} else if (_list.empty()) {
-		return true;
+	if (_list.empty()) {
+		return order.isEmpty();
 	}
-	auto indices = ranges::views::all(
-		_list
-	) | ranges::views::transform(
-		&ChatFilter::id
-	) | ranges::to_vector;
-	auto b = indices.begin(), e = indices.end();
+	auto allIds = std::vector<FilterId>();
+	auto serverIds = std::vector<FilterId>();
+	allIds.reserve(_list.size());
+	serverIds.reserve(_list.size());
+	for (const auto &filter : _list) {
+		allIds.push_back(filter.id());
+		if (!filter.isLocal()) {
+			serverIds.push_back(filter.id());
+		}
+	}
+	const auto matchesFull = (order.size() == int(allIds.size()));
+	const auto matchesServer = !matchesFull
+		&& (order.size() == int(serverIds.size()));
+	if (!matchesFull && !matchesServer) {
+		return false;
+	}
+	auto &checkIds = matchesFull ? allIds : serverIds;
+	auto b = checkIds.begin(), e = checkIds.end();
 	for (const auto &id : order) {
 		const auto i = ranges::find(b, e, id.v);
 		if (i == e) {
@@ -817,16 +893,29 @@ bool ChatFilters::applyOrder(const QVector<MTPint> &order) {
 		}
 		++b;
 	}
-	auto changed = false;
-	auto begin = _list.begin(), end = _list.end();
+	auto beforeIds = std::vector<FilterId>();
+	beforeIds.reserve(_list.size());
+	for (const auto &filter : _list) {
+		beforeIds.push_back(filter.id());
+	}
+	auto beginIt = _list.begin(), endIt = _list.end();
 	for (const auto &id : order) {
-		const auto i = ranges::find(begin, end, id.v, &ChatFilter::id);
-		Assert(i != end);
-		if (i != begin) {
-			changed = true;
-			std::swap(*i, *begin);
+		const auto i = ranges::find(beginIt, endIt, id.v, &ChatFilter::id);
+		Assert(i != endIt);
+		if (i != beginIt) {
+			std::swap(*i, *beginIt);
 		}
-		++begin;
+		++beginIt;
+	}
+	if (matchesServer) {
+		reapplyLocalOrder();
+	}
+	auto changed = false;
+	for (auto i = size_t(0); i < _list.size(); ++i) {
+		if (_list[i].id() != beforeIds[i]) {
+			changed = true;
+			break;
+		}
 	}
 	if (changed) {
 		_listChanged.fire({});
@@ -840,7 +929,9 @@ const ChatFilter &ChatFilters::applyUpdatedPinned(
 	const auto i = ranges::find(_list, id, &ChatFilter::id);
 	Assert(i != end(_list));
 
-	const auto limit = _owner->pinnedChatsLimit(id);
+	const auto limit = Caelestia::IsLocalFolderId(id)
+		? Caelestia::kLocalFolderChatsLimit
+		: _owner->pinnedChatsLimit(id);
 	auto always = i->always();
 	auto pinned = std::vector<not_null<History*>>();
 	pinned.reserve(dialogs.size());
@@ -872,19 +963,46 @@ void ChatFilters::saveOrder(
 	if (after) {
 		_saveOrderAfterId = after;
 	}
+	auto prevServerOrder = std::vector<FilterId>();
+	auto hasLocal = false;
+	for (const auto &filter : _list) {
+		if (filter.isLocal()) {
+			hasLocal = true;
+		} else {
+			prevServerOrder.push_back(filter.id());
+		}
+	}
+
+	auto fullIds = QVector<MTPint>();
+	fullIds.reserve(order.size());
+	auto serverIds = QVector<MTPint>();
+	serverIds.reserve(order.size());
+	auto nextServerOrder = std::vector<FilterId>();
+	nextServerOrder.reserve(order.size());
+	for (const auto id : order) {
+		fullIds.push_back(MTP_int(id));
+		if (Caelestia::IsLocalFolderId(id)) {
+			hasLocal = true;
+		} else {
+			serverIds.push_back(MTP_int(id));
+			nextServerOrder.push_back(id);
+		}
+	}
+
+	if (hasLocal) {
+		_localOrder = order;
+		saveLocalFoldersToDisk();
+	}
+	applyOrder(fullIds);
+
+	const auto serverOrderChanged = (prevServerOrder != nextServerOrder);
+	if (serverIds.size() <= 1 || (!serverOrderChanged && !after)) {
+		return;
+	}
 	const auto api = &_owner->session().api();
 	api->request(_saveOrderRequestId).cancel();
-
-	auto ids = QVector<MTPint>();
-	ids.reserve(order.size());
-	for (const auto id : order) {
-		ids.push_back(MTP_int(id));
-	}
-	const auto wrapped = MTP_vector<MTPint>(ids);
-
-	apply(MTP_updateDialogFilterOrder(wrapped));
 	_saveOrderRequestId = api->request(MTPmessages_UpdateDialogFiltersOrder(
-		wrapped
+		MTP_vector<MTPint>(serverIds)
 	)).afterRequest(_saveOrderAfterId).send();
 }
 
@@ -917,6 +1035,189 @@ FilterId ChatFilters::lookupId(int index) const {
 		: (index <= int(i - begin(_list)))
 		? _list[index - 1].id()
 		: _list[index].id();
+}
+
+FilterId ChatFilters::nextLocalId() const {
+	auto existingIds = std::vector<FilterId>();
+	existingIds.reserve(_list.size());
+	for (const auto &filter : _list) {
+		existingIds.push_back(filter.id());
+	}
+	return Caelestia::NextLocalFolderId(existingIds);
+}
+
+void ChatFilters::ensureLocalFoldersLoaded() {
+	if (_localFoldersLoaded) {
+		return;
+	}
+	const auto userId = _owner->session().userId().bare;
+	if (!userId) {
+		return;
+	}
+	_localFoldersLoaded = true;
+	auto data = Caelestia::LoadLocalFoldersData(userId);
+	if (!data.order.empty()) {
+		_localOrder = std::move(data.order);
+	}
+	auto inserted = false;
+	for (auto &rec : data.folders) {
+		if (!Caelestia::IsLocalFolderId(rec.id)
+				|| ranges::contains(_list, rec.id, &ChatFilter::id)) {
+			continue;
+		}
+		auto always = base::flat_set<not_null<History*>>();
+		auto pinned = std::vector<not_null<History*>>();
+		auto never = base::flat_set<not_null<History*>>();
+		const auto resolve = [&](uint64 serialized) -> History* {
+			const auto peerId = DeserializePeerId(serialized);
+			if (!peerId
+					|| (!peerIsUser(peerId)
+						&& !peerIsChat(peerId)
+						&& !peerIsChannel(peerId))) {
+				return nullptr;
+			}
+			return _owner->history(peerId).get();
+		};
+		for (const auto raw : rec.always) {
+			if (const auto h = resolve(raw)) {
+				always.emplace(h);
+			}
+		}
+		pinned.reserve(rec.pinned.size());
+		for (const auto raw : rec.pinned) {
+			if (const auto h = resolve(raw)) {
+				always.emplace(h);
+				pinned.push_back(h);
+			}
+		}
+		for (const auto raw : rec.never) {
+			if (const auto h = resolve(raw)) {
+				never.emplace(h);
+			}
+		}
+		const auto flags = ChatFilter::Flags::from_raw(rec.flags)
+			& ChatFilter::Flag::RulesMask;
+		applyInsert(
+			ChatFilter(
+				rec.id,
+				{
+					TextWithEntities{
+						std::move(rec.title),
+						std::move(rec.titleEntities),
+					},
+					rec.staticTitle,
+				},
+				std::move(rec.iconEmoji),
+				rec.colorIndex,
+				flags,
+				std::move(always),
+				std::move(pinned),
+				std::move(never)),
+			_list.size());
+		inserted = true;
+	}
+	if (inserted) {
+		reapplyLocalOrder();
+		_listChanged.fire({});
+	}
+}
+
+void ChatFilters::saveLocalFoldersToDisk() const {
+	const auto userId = _owner->session().userId().bare;
+	if (!userId) {
+		return;
+	}
+	auto data = Caelestia::LocalFoldersAccountData();
+	data.order = _localOrder;
+	for (const auto &filter : _list) {
+		if (!filter.isLocal()) {
+			continue;
+		}
+		auto rec = Caelestia::LocalFolderRecord();
+		rec.id = filter.id();
+		rec.title = filter.titleText().text;
+		rec.titleEntities = filter.titleText().entities;
+		rec.staticTitle = filter.staticTitle();
+		rec.iconEmoji = filter.iconEmoji();
+		rec.flags = static_cast<uint16>(
+			(filter.flags() & ChatFilter::Flag::RulesMask).value());
+		rec.colorIndex = filter.colorIndex();
+		rec.always.reserve(filter.always().size());
+		for (const auto &h : filter.always()) {
+			rec.always.push_back(SerializePeerId(h->peer->id));
+		}
+		rec.pinned.reserve(filter.pinned().size());
+		for (const auto &h : filter.pinned()) {
+			rec.pinned.push_back(SerializePeerId(h->peer->id));
+		}
+		rec.never.reserve(filter.never().size());
+		for (const auto &h : filter.never()) {
+			rec.never.push_back(SerializePeerId(h->peer->id));
+		}
+		data.folders.push_back(std::move(rec));
+	}
+	Caelestia::SaveLocalFoldersData(userId, data);
+}
+
+bool ChatFilters::reapplyLocalOrder() {
+	if (_localOrder.empty()) {
+		return false;
+	}
+	if (!ranges::any_of(_list, &ChatFilter::isLocal)) {
+		return false;
+	}
+	auto beforeIds = std::vector<FilterId>();
+	beforeIds.reserve(_list.size());
+	auto target = std::vector<FilterId>();
+	target.reserve(_list.size());
+	auto remainingLocals = std::vector<FilterId>();
+	for (const auto &filter : _list) {
+		beforeIds.push_back(filter.id());
+		if (filter.isLocal()) {
+			remainingLocals.push_back(filter.id());
+		} else {
+			target.push_back(filter.id());
+		}
+	}
+	for (auto idx = size_t(0); idx < _localOrder.size(); ++idx) {
+		const auto id = _localOrder[idx];
+		if (!Caelestia::IsLocalFolderId(id)) {
+			continue;
+		}
+		const auto remIt = ranges::find(remainingLocals, id);
+		if (remIt == end(remainingLocals)) {
+			continue;
+		}
+		remainingLocals.erase(remIt);
+		auto insertPos = target.begin();
+		for (auto back = idx; back > 0; --back) {
+			const auto prevId = _localOrder[back - 1];
+			const auto found = ranges::find(target, prevId);
+			if (found != end(target)) {
+				insertPos = found + 1;
+				break;
+			}
+		}
+		target.insert(insertPos, id);
+	}
+	for (const auto id : remainingLocals) {
+		target.push_back(id);
+	}
+	if (target == beforeIds) {
+		return false;
+	}
+	auto beginIt = _list.begin();
+	const auto endIt = _list.end();
+	for (const auto id : target) {
+		const auto i = ranges::find(beginIt, endIt, id, &ChatFilter::id);
+		if (i != endIt) {
+			if (i != beginIt) {
+				std::swap(*i, *beginIt);
+			}
+			++beginIt;
+		}
+	}
+	return true;
 }
 
 bool ChatFilters::loaded() const {
@@ -1043,7 +1344,7 @@ rpl::producer<> ChatFilters::suggestedUpdated() const {
 
 rpl::producer<Ui::MoreChatsBarContent> ChatFilters::moreChatsContent(
 		FilterId id) {
-	if (!id) {
+	if (!id || Caelestia::IsLocalFolderId(id)) {
 		return rpl::single(Ui::MoreChatsBarContent{ .count = 0 });
 	}
 	return [=](auto consumer) {
@@ -1081,6 +1382,9 @@ const std::vector<not_null<PeerData*>> &ChatFilters::moreChats(
 }
 
 void ChatFilters::moreChatsHide(FilterId id, bool localOnly) {
+	if (Caelestia::IsLocalFolderId(id)) {
+		localOnly = true;
+	}
 	if (!localOnly) {
 		const auto api = &_owner->session().api();
 		api->request(MTPchatlists_HideChatlistUpdates(
@@ -1102,6 +1406,9 @@ void ChatFilters::moreChatsHide(FilterId id, bool localOnly) {
 void ChatFilters::loadMoreChatsList(FilterId id) {
 	Expects(id != 0);
 
+	if (Caelestia::IsLocalFolderId(id)) {
+		return;
+	}
 	const auto i = ranges::find(_list, id, &ChatFilter::id);
 	if (i == end(_list) || !i->chatlist()) {
 		return;

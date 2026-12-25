@@ -290,12 +290,30 @@ void Widget::setupRightControls() {
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(raw);
 		const auto &icon = st::mediaPlayerControlsFade;
-		const auto fade = QRect(0, 0, icon.width(), raw->height());
+		auto topY = 0;
+		auto paintH = raw->height();
+		if (anim::ExpressiveEnabled()) {
+			const auto stroke = style::ConvertScale(1);
+			const auto insetY = style::ConvertScale(3);
+			topY = std::clamp(
+				insetY + stroke - _rightControls->y(),
+				0,
+				raw->height());
+			const auto bottomY = std::clamp(
+				st::mediaPlayerHeight - insetY - stroke - _rightControls->y(),
+				topY,
+				raw->height());
+			paintH = bottomY - topY;
+		}
+		if (paintH <= 0) {
+			return;
+		}
+		const auto fade = QRect(0, topY, icon.width(), paintH);
 		if (fade.intersects(clip)) {
 			icon.fill(p, fade);
 		}
 		const auto fill = clip.intersected(
-			{ icon.width(), 0, raw->width() - icon.width(), raw->height() });
+			{ icon.width(), topY, raw->width() - icon.width(), paintH });
 		if (!fill.isEmpty()) {
 			p.fillRect(fill, st::mediaPlayerBg);
 		}

@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/base_file_utilities.h"
 #include "base/random.h"
 #include "base/unixtime.h"
+#include "caelestia/caelestia_config.h"
 #include "core/application.h"
 #include "core/file_utilities.h"
 #include "core/mime_type.h"
@@ -28,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "history/history_inner_widget.h"
 #include "history/history_item.h"
+#include "history/history_item_text.h"
 #include "iv/editor/iv_editor_clipboard.h"
 #include "iv/markdown/iv_markdown_prepare_links.h"
 #include "iv/markdown/iv_markdown_prepare_serialize.h"
@@ -265,7 +267,7 @@ struct EntityTags {
 		const HtmlContext &context) {
 	const auto object = Markdown::ParseInlineTextObjectEntity(entity.data());
 	if (!object) {
-		return {};
+		return CustomEmojiStickerTags(entity);
 	} else if (object->kind == Markdown::InlineTextObjectKind::Formula) {
 		const auto data = std::get_if<Markdown::InlineTextObjectFormulaData>(
 			&object->data);
@@ -2139,6 +2141,48 @@ void AddSaveRichMessageHtmlActionForItem(
 		return;
 	}
 	const auto itemId = item->fullId();
+	menu->addAction(
+		Caelestia::Loc(u"Копировать HTML"_q, u"Copy HTML"_q),
+		[weak = base::make_weak(controller), itemId, done] {
+			const auto strong = weak.get();
+			if (!strong) {
+				return;
+			}
+			const auto session = &strong->session();
+			const auto current = session->data().message(itemId);
+			if (!current || !current->richPage() || current->forbidsForward()) {
+				return;
+			}
+			Core::App().iv().resolveRichMessage(session, current, [=](
+					std::shared_ptr<const RichPage> page) {
+				const auto strong = weak.get();
+				if (!strong) {
+					return;
+				}
+				const auto current = strong->session().data().message(itemId);
+				if (!page && current) {
+					const auto full = current->fullRichPage();
+					page = full ? full : current->richPage();
+				}
+				if (!current || !page || page->blocks.empty()) {
+					return;
+				}
+				SetRichBlocksClipboard(
+					HistoryItemText(current),
+					RichPageBlocksSlice{
+						.blocks = page->blocks,
+						.rtl = page->rtl,
+					},
+					&strong->session());
+				strong->showToast(Caelestia::Loc(
+					u"HTML скопирован в буфер"_q,
+					u"HTML copied to clipboard"_q));
+			});
+			if (done) {
+				done();
+			}
+		},
+		&st::menuIconCopy);
 	menu->addAction(tr::lng_context_save_html(tr::now), [=] {
 		Core::App().iv().exportRichMessageHtml(controller, itemId);
 		if (done) {
@@ -2190,6 +2234,13 @@ void AddSaveRichMessageHtmlAction(
 				strong->clearSelected();
 			}
 		});
+}
+
+void AddSaveRichMessageHtmlAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> controller,
+		not_null<HistoryItem*> item) {
+	AddSaveRichMessageHtmlActionForItem(menu, controller, item, nullptr);
 }
 
 } // namespace Iv

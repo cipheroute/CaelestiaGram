@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/peer_gifts/info_peer_gifts_common.h"
 
+#include "caelestia/caelestia_config.h"
+
 #include "api/api_global_privacy.h"
 #include "api/api_premium.h"
 #include "base/unixtime.h"
@@ -38,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/power_saving.h"
 #include "ui/top_background_gradient.h"
+#include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_chat.h"
@@ -285,6 +288,15 @@ GiftButton::GiftButton(
 		_delegate->invalidateCache();
 		update();
 	}, lifetime());
+	Caelestia::Config::Instance().intChanges(
+		u"profile_gifts_style"_q,
+		1
+	) | rpl::on_next([=] {
+		_uniqueBackgroundCache = QImage();
+		_patterned = false;
+		_delegate->invalidateCache();
+		update();
+	}, lifetime());
 }
 
 GiftButton::~GiftButton() {
@@ -292,13 +304,46 @@ GiftButton::~GiftButton() {
 }
 
 void GiftButton::onStateChanged(State was, StateChangeSource source) {
+	const auto diff = state() ^ was;
 	if (_check) {
-		const auto diff = state() ^ was;
 		if (diff & State::Enum::Over) {
 			_check->setActive(state() & State::Enum::Over);
 		}
 		if (diff & State::Enum::Down) {
 			_check->setPressed(state() & State::Enum::Down);
+		}
+	}
+	if (_mode != Mode::CraftPreview) {
+		if (diff & State::Enum::Over) {
+			const auto over = ((state() & State::Enum::Over) != 0);
+			if (_hovered != over) {
+				_hovered = over;
+				const auto from = _hoverAnimation.value(over ? 0. : 1.);
+				if (anim::Disabled()
+					|| PowerSaving::On(PowerSaving::kAnimations)) {
+					_hoverAnimation.stop();
+					update();
+				} else {
+					const auto curve = over
+						? (anim::ExpressiveEnabled()
+							? anim::transition(anim::expressiveSpatial)
+							: anim::easeOutCubic)
+						: anim::easeOutCubic;
+					_hoverAnimation.start(
+						[=] { update(); },
+						from,
+						over ? 1. : 0.,
+						over ? crl::time(200) : crl::time(170),
+						curve);
+				}
+			}
+		}
+		if (diff & State::Enum::Down) {
+			const auto down = ((state() & State::Enum::Down) != 0);
+			if (_pressed != down) {
+				_pressed = down;
+				update();
+			}
 		}
 	}
 }
@@ -945,7 +990,7 @@ void GiftButton::cacheUniqueBackground(
 	if (!_patterned && _uniquePatternEmoji->ready()) {
 		_patterned = true;
 		auto p = QPainter(&_uniqueBackgroundCache);
-		paintUniqueBackgroundPattern(p, unique, inner);
+		paintUniqueBackgroundPattern(p, unique, inner, st::giftBoxGiftRadius);
 	}
 }
 
@@ -955,22 +1000,64 @@ void GiftButton::paintUniqueBackgroundGradient(
 		QRect inner,
 		float64 radius) {
 	auto hq = PainterHighQualityEnabler(p);
-	auto gradient = QRadialGradient(inner.center(), inner.width() / 2);
-	gradient.setStops({
-		{ 0., unique->backdrop.centerColor },
-		{ 1., unique->backdrop.edgeColor },
-	});
+	const auto center = QPointF(
+		inner.x() + inner.width() * 0.5,
+		inner.y() + inner.height() * 0.44);
+	const auto gradRadius = std::hypot(
+		inner.width() * 0.56,
+		inner.height() * 0.58);
+	const auto centerColor = unique->backdrop.centerColor;
+	const auto edgeColor = unique->backdrop.edgeColor;
+	const auto iosGiftsStyle = (Caelestia::Int(u"profile_gifts_style"_q, 1) == 1);
+	auto gradient = QRadialGradient(center, gradRadius);
+	if (iosGiftsStyle) {
+		gradient.setStops({
+			{ 0.00, Ui::BlendColors(centerColor, Qt::white, 0.08) },
+			{ 0.36, centerColor },
+			{ 0.78, Ui::BlendColors(centerColor, edgeColor, 0.72) },
+			{ 1.00, edgeColor },
+		});
+	} else {
+		gradient.setStops({
+			{ 0., centerColor },
+			{ 1., edgeColor },
+		});
+	}
 	p.setBrush(gradient);
 	p.setPen(Qt::NoPen);
 	p.drawRoundedRect(inner, radius, radius);
+
+	if (iosGiftsStyle) {
+		// Subtle translucent inner glass rim highlight for iOS collectible card depth.
+		const auto stroke = style::ConvertFloatScale(1.0);
+		const auto halfStroke = stroke * 0.5;
+		auto rimRect = QRectF(inner).adjusted(
+			halfStroke,
+			halfStroke,
+			-halfStroke,
+			-halfStroke);
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(QColor(255, 255, 255, 30), stroke));
+		p.drawRoundedRect(
+			rimRect,
+			std::max(0., radius - halfStroke),
+			std::max(0., radius - halfStroke));
+	}
 }
 
 void GiftButton::paintUniqueBackgroundPattern(
 		QPainter &p,
 		not_null<Data::UniqueGift*> unique,
-		QRect inner) {
-	p.setClipRect(inner);
-	const auto skip = inner.width() / 3;
+		QRect inner,
+		float64 radius) {
+	auto hq = PainterHighQualityEnabler(p);
+	auto clipPath = QPainterPath();
+	clipPath.addRoundedRect(QRectF(inner), radius, radius);
+	p.save();
+	p.setClipPath(clipPath);
+	p.setOpacity(0.92);
+	const auto skipX = inner.width() / 5;
+	const auto skipY = inner.height() / 12;
 	Ui::PaintBgPoints(
 		p,
 		Ui::PatternBgPointsSmall(),
@@ -978,10 +1065,11 @@ void GiftButton::paintUniqueBackgroundPattern(
 		_uniquePatternEmoji.get(),
 		*unique,
 		QRect(
-			inner.x() - skip,
-			inner.y(),
-			inner.width() + 2 * skip,
-			inner.height()));
+			inner.x() - skipX,
+			inner.y() - skipY,
+			inner.width() + 2 * skipX,
+			inner.height() + 2 * skipY));
+	p.restore();
 }
 
 void GiftButton::paintEvent(QPaintEvent *e) {
@@ -1049,6 +1137,27 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 	const auto width = this->width();
 	const auto height = background.height() / dpr;
 	const auto roundedRatio = (1. - craftProgress);
+	const auto iosGifts = (Caelestia::Int(u"profile_gifts_style"_q, 1) == 1);
+	const auto hoverVal = (iosGifts && craftProgress == 0. && _mode != Mode::CraftPreview)
+		? _hoverAnimation.value(_hovered ? 1. : 0.)
+		: 0.;
+	const auto pressActive = (iosGifts
+		&& craftProgress == 0.
+		&& _mode != Mode::CraftPreview
+		&& _pressed);
+	const auto hasCardTransform = (hoverVal > 0.001) || pressActive;
+	if (hasCardTransform) {
+		p.save();
+		const auto cardScale = (1. + 0.022 * hoverVal)
+			* (pressActive ? 0.985 : 1.);
+		const auto liftY = -style::ConvertFloatScale(2.2) * hoverVal
+			+ (pressActive ? style::ConvertFloatScale(0.6) : 0.);
+		const auto cx = width * 0.5;
+		const auto cy = height * 0.5;
+		p.translate(cx, cy + liftY);
+		p.scale(cardScale, cardScale);
+		p.translate(-cx, -cy);
+	}
 	if (craftProgress == 0.) {
 		paintBackground(p, background);
 	} else if (craftProgress < 1.) {
@@ -1061,19 +1170,44 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 		if (craftProgress > 0.) {
 			const auto outer = QRect(0, 0, width, height);
 			const auto inner = outer.marginsRemoved(extend * roundedRatio);
+			const auto cornerRadius = int(base::SafeRound(
+				st::giftBoxGiftRadius * roundedRatio));
 			paintUniqueBackgroundGradient(
 				p,
 				unique,
 				inner,
-				int(base::SafeRound(st::giftBoxGiftRadius * roundedRatio)));
+				cornerRadius);
 
 			if (_uniquePatternEmoji->ready()) {
-				paintUniqueBackgroundPattern(p, unique, inner);
-				p.setClipping(false);
+				paintUniqueBackgroundPattern(p, unique, inner, cornerRadius);
 			}
 		} else {
 			cacheUniqueBackground(unique, width, height);
 			p.drawImage(extend.left(), extend.top(), _uniqueBackgroundCache);
+			if (hoverVal > 0.01) {
+				auto hqHover = PainterHighQualityEnabler(p);
+				const auto inner = QRectF(
+					extend.left(),
+					extend.top(),
+					width - extend.left() - extend.right(),
+					height - extend.top() - extend.bottom());
+				const auto stroke = style::ConvertFloatScale(1.25);
+				const auto half = stroke * 0.5;
+				const auto glowColor = anim::with_alpha(
+					Ui::BlendColors(
+						unique->backdrop.textColor.isValid()
+							? unique->backdrop.textColor
+							: QColor(255, 255, 255),
+						Qt::white,
+						0.55),
+					0.36 * hoverVal);
+				p.setBrush(Qt::NoBrush);
+				p.setPen(QPen(glowColor, stroke));
+				p.drawRoundedRect(
+					inner.adjusted(half, half, -half, -half),
+					st::giftBoxGiftRadius - half,
+					st::giftBoxGiftRadius - half);
+			}
 		}
 	} else if (requirePremium || auction) {
 		auto hq = PainterHighQualityEnabler(p);
@@ -1197,7 +1331,19 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 				QRect(0, 0, width, height).marginsRemoved(extend),
 				unique->backdrop)
 			: frame;
-		p.drawImage(target, image);
+		if (hoverVal > 0.01 && unique && !silhouette) {
+			p.save();
+			auto hqSticker = PainterHighQualityEnabler(p);
+			const auto sc = 1. + 0.032 * hoverVal;
+			const auto center = QRectF(target).center();
+			p.translate(center);
+			p.scale(sc, sc);
+			p.translate(-center);
+			p.drawImage(target, image);
+			p.restore();
+		} else {
+			p.drawImage(target, image);
+		}
 	}
 	if (hidden) {
 		const auto topleft = QPoint(
@@ -1258,7 +1404,7 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 			return GiftBadge{
 				.text = (onsale
 					? tr::lng_gift_stars_on_sale(tr::now)
-					: (unique && (data.resale || pinned || data.mine))
+					: (unique && unique->number > 0)
 					? ('#' + Lang::FormatCountDecimal(unique->number))
 					: data.resale
 					? tr::lng_gift_stars_resale(tr::now)
@@ -1323,8 +1469,21 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 	if (badge) {
 		const auto rubberOut = st::lineWidth;
 		const auto inner = rect().marginsRemoved(extend);
-		p.setClipRect(inner.marginsAdded(
-			{ rubberOut, rubberOut, rubberOut, rubberOut }));
+		p.save();
+		if (onsale) {
+			p.setClipRect(inner.marginsAdded(
+				{ rubberOut, rubberOut, rubberOut, rubberOut }));
+		} else {
+			auto badgeClip = QPainterPath();
+			const auto cornerRadius = (craftProgress > 0.)
+				? (st::giftBoxGiftRadius * roundedRatio)
+				: float64(st::giftBoxGiftRadius);
+			badgeClip.addRoundedRect(
+				QRectF(inner),
+				cornerRadius,
+				cornerRadius);
+			p.setClipPath(badgeClip);
+		}
 
 		const auto cached = _delegate->cachedBadge(badge);
 		const auto width = cached.width() / cached.devicePixelRatio();
@@ -1332,6 +1491,7 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 			position.x() + singlew + rubberOut - width,
 			position.y() - rubberOut,
 			cached);
+		p.restore();
 	}
 
 	auto percentSkip = 0;
@@ -1346,14 +1506,17 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 			const auto &icon = st::giftBoxPinIcon;
 			const auto skip = st::giftBoxUserpicSkip;
 			const auto add = (st::giftBoxUserpicSize - icon.width()) / 2;
-			p.setPen(Qt::NoPen);
-			p.setBrush(unique->backdrop.patternColor);
+			const auto pinBg = anim::with_alpha(
+				Ui::BlendColors(unique->backdrop.patternColor, Qt::black, 0.22),
+				0.78);
+			p.setPen(QPen(QColor(255, 255, 255, 68), style::ConvertFloatScale(1.)));
+			p.setBrush(pinBg);
 			const auto rect = QRect(
 				QPoint(
 					extend.left() + skip + statusShift,
 					extend.top() + skip),
 				QSize(icon.width() + 2 * add, icon.height() + 2 * add));
-			p.drawEllipse(rect);
+			p.drawEllipse(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5));
 			icon.paintInCenter(p, rect);
 		} else if (!data.forceTon
 			&& unique->nanoTonForResale
@@ -1474,6 +1637,9 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 				.align = style::al_top,
 			});
 		}
+	}
+	if (hasCardTransform) {
+		p.restore();
 	}
 }
 
@@ -1736,13 +1902,26 @@ QImage ValidateRotatedBadge(
 			p.setBrush(gradient);
 			p.drawRect(rect);
 		} else {
-			p.setBrush(badge.bg1);
-			p.drawRect(rect);
 			if (badge.bg2.alpha() > 0) {
-				p.setOpacity(0.5);
-				p.setBrush(badge.bg2);
+				auto ribbonGrad = QLinearGradient(
+					QPointF(-twidth, 0),
+					QPointF(twidth * 2, height));
+				const auto blended = Ui::BlendColors(badge.bg1, badge.bg2, 0.55);
+				ribbonGrad.setStops({
+					{ 0.0, badge.bg1 },
+					{ 0.5, blended },
+					{ 1.0, badge.bg1 },
+				});
+				p.setBrush(ribbonGrad);
 				p.drawRect(rect);
-				p.setOpacity(1.);
+				p.setPen(QPen(QColor(255, 255, 255, 42), style::ConvertFloatScale(1.)));
+				p.drawLine(QPointF(-5 * twidth, 0.5), QPointF(7 * twidth, 0.5));
+				p.drawLine(
+					QPointF(-5 * twidth, height - 0.5),
+					QPointF(7 * twidth, height - 0.5));
+			} else {
+				p.setBrush(badge.bg1);
+				p.drawRect(rect);
 			}
 		}
 		p.restore();

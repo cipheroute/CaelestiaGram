@@ -20,7 +20,15 @@ namespace {
 void EraseTitle(ArchiveBand &band) {
 	const auto &font = st::semiboldFont;
 	const auto ratio = band.image.devicePixelRatio();
-	const auto bg = band.image.pixelColor(band.image.width() - 1, 0);
+	const auto sampleX = std::clamp(
+		int((band.titleBaseline.x() - 2) * ratio),
+		0,
+		std::max(0, band.image.width() - 1));
+	const auto sampleY = std::clamp(
+		int((band.titleBaseline.y() - font->ascent) * ratio),
+		0,
+		std::max(0, band.image.height() - 1));
+	const auto bg = band.image.pixelColor(sampleX, sampleY);
 	auto p = QPainter(&band.image);
 	const auto left = band.titleBaseline.x() - 1;
 	p.fillRect(
@@ -90,7 +98,11 @@ void ArchiveSlide::start(
 				_now = ArchiveBand();
 			}
 			_update();
-		}, _from, _to, st::slideWrapDuration, anim::easeOutCubic);
+		},
+		_from,
+		_to,
+		st::slideWrapDuration,
+		anim::ExpressiveEnabled() ? anim::expressiveSpatial : anim::easeOutCubic);
 	}, _lifetime);
 }
 
@@ -125,7 +137,16 @@ void ArchiveSlide::paintBand(QPainter &p) const {
 	}
 	const auto top = std::min(now - _from, 0);
 	if (!_to) {
+		const auto ratio = _was.image.devicePixelRatio();
+		const auto width = int(_was.image.width() / ratio);
+		const auto alpha = (_from > 0)
+			? std::clamp(float64(now) / float64(_from), 0., 1.)
+			: 0.;
+		p.save();
+		p.setClipRect(0, 0, width, std::max(0, now));
+		p.setOpacity(alpha);
 		p.drawImage(0, top, _was.image);
+		p.restore();
 		return;
 	}
 	const auto progress = std::abs(now - _from)

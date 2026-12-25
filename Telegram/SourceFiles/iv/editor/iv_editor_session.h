@@ -119,7 +119,8 @@ void ShowEditFromFieldBox(
 	not_null<HistoryItem*> item,
 	Api::SendAction action,
 	std::optional<TextWithTags> fieldTextOverride = std::nullopt,
-	Fn<void()> fieldMigratedOverride = nullptr);
+	Fn<void()> fieldMigratedOverride = nullptr,
+	std::shared_ptr<QMimeData> initialPaste = nullptr);
 [[nodiscard]] bool HasEditWindowFor(
 	not_null<Main::Session*> session,
 	FullMsgId itemId);

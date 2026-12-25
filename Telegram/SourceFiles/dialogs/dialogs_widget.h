@@ -310,6 +310,7 @@ private:
 
 	void updateForceDisplayWide();
 	void scrollToDefault(bool verytop = false);
+	void animateScrollToY(int ymin, int ymax);
 	void scrollToDefaultChecked(bool verytop = false);
 	void setupScrollUpButton();
 	void updateScrollUpVisibility();
@@ -397,6 +398,7 @@ private:
 
 	Ui::Animations::Simple _scrollToAnimation;
 	int _scrollAnimationTo = 0;
+	bool _animateNextScrollTo = false;
 	std::unique_ptr<Window::SlideAnimation> _showAnimation;
 	rpl::variable<float64> _shownProgressValue;
 

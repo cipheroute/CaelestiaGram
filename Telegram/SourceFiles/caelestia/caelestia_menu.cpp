@@ -870,51 +870,6 @@ struct DeletedSummary {
 	return summary;
 }
 
-void CloseSubmenusOutside(not_null<Ui::PopupMenu*> menu) {
-	if (menu->property("caelestia_close_submenus_installed").toBool()) {
-		return;
-	}
-	menu->setProperty("caelestia_close_submenus_installed", true);
-	const auto weak = base::make_weak(menu.get());
-	base::install_event_filter(menu.get(), qApp, [=](not_null<QEvent*> e) {
-		const auto type = e->type();
-		if (type != QEvent::MouseMove
-			&& type != QEvent::HoverMove
-			&& type != QEvent::Enter) {
-			return base::EventFilterResult::Continue;
-		}
-		const auto strong = weak.get();
-		if (!strong || !strong->isVisible()) {
-			return base::EventFilterResult::Continue;
-		}
-		const auto cursor = QCursor::pos();
-		if (!strong->geometry().contains(cursor)) {
-			return base::EventFilterResult::Continue;
-		}
-		const auto inner = strong->menu();
-		if (QRect(inner->mapToGlobal(QPoint()), inner->size()).contains(cursor)) {
-			return base::EventFilterResult::Continue;
-		}
-		auto submenus = std::vector<QPointer<Ui::PopupMenu>>();
-		for (const auto widget : QApplication::topLevelWidgets()) {
-			const auto popup = dynamic_cast<Ui::PopupMenu*>(widget);
-			if (!popup || popup == strong || !popup->isVisible()) {
-				continue;
-			}
-			if (popup->geometry().contains(cursor)) {
-				return base::EventFilterResult::Continue;
-			}
-			submenus.emplace_back(popup);
-		}
-		for (const auto &popup : submenus) {
-			if (popup && popup->isVisible()) {
-				popup->hideMenu(true);
-			}
-		}
-		return base::EventFilterResult::Continue;
-	});
-}
-
 } // namespace
 
 void AddMessageMenuActions(
@@ -1331,7 +1286,6 @@ const style::icon *QuickActionIcon(const QString &id) {
 void ApplyQuickActions(
 		not_null<Ui::PopupMenu*> menu,
 		std::optional<QPoint> globalPos) {
-	CloseSubmenusOutside(menu);
 	auto hidden = QStringList();
 	if (!Bool(u"menu_copy_photo"_q)) {
 		hidden.push_back(tr::lng_context_copy_image(tr::now));

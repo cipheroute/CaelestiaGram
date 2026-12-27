@@ -9,6 +9,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/timer.h"
 #include "boxes/abstract_box.h"
+#include "caelestia/caelestia_config.h"
+#include "caelestia/caelestia_streamer.h"
+#include "caelestia/caelestia_theme.h"
 #include "calls/group/calls_group_call.h"
 #include "calls/group/calls_group_menu.h" // Group::LeaveBox.
 #include "calls/calls_call.h"
@@ -27,7 +30,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/group_call_bar.h" // Ui::GroupCallBarContent.
 #include "ui/chat/group_call_userpics.h" // Ui::GroupCallUser.
 #include "ui/effects/cross_line.h"
+#include "ui/effects/ripple_animation.h"
 #include "ui/paint/blobs_linear.h"
+#include "ui/painter.h"
 #include "ui/text/format_values.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
@@ -38,6 +43,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_calls.h"
 #include "styles/style_chat_helpers.h" // style::GroupCallUserpics
 #include "styles/style_layers.h"
+
+#include <QtGui/QPainterPath>
+#include <cmath>
 
 namespace Calls {
 
@@ -55,6 +63,25 @@ constexpr auto kUpdateDebugTimeoutMs = crl::time(500);
 constexpr auto kHideBlobsDuration = crl::time(500);
 constexpr auto kBlobLevelDuration = crl::time(250);
 constexpr auto kBlobUpdateInterval = crl::time(100);
+constexpr auto kHoverDuration = crl::time(150);
+constexpr auto kPressMorphDuration = crl::time(120);
+
+[[nodiscard]] QColor StateLayer(QColor base, QColor on, float64 alpha) {
+	return anim::color(base, on, std::clamp(alpha, 0., 1.));
+}
+
+[[nodiscard]] QColor ResolveErrorContainer() {
+	const auto c = st::attentionButtonBgOver->c;
+	return (c.isValid() && c.alpha() >= 220) ? c : st::callHangupBg->c;
+}
+
+[[nodiscard]] QColor ResolveOnErrorContainer(QColor container) {
+	const auto fg = st::attentionButtonFg->c;
+	if (st::attentionButtonBgOver->c.alpha() >= 220 && fg.isValid()) {
+		return fg;
+	}
+	return QColor(255, 255, 255);
+}
 
 auto BarStateFromMuteState(
 		MuteState state,
@@ -174,18 +201,19 @@ struct TopBar::User {
 	Ui::GroupCallUser data;
 };
 
-class Mute final : public Ui::IconButton {
+class Mute final : public Ui::RippleButton {
 public:
-	Mute(QWidget *parent, const style::IconButton &st)
-	: Ui::IconButton(parent, st)
-	, _st(st)
+	Mute(QWidget *parent, bool isGroup)
+	: Ui::RippleButton(parent, st::callBarMuteToggle.ripple)
+	, _isGroup(isGroup)
 	, _crossLineMuteAnimation(st::callTopBarMuteCrossLine) {
-		resize(_st.width, _st.height);
-		installEventFilter(this);
+		const auto side = style::ConvertScale(34);
+		resize(side, side);
 
 		style::PaletteChanged(
 		) | rpl::on_next([=] {
 			_crossLineMuteAnimation.invalidate();
+			update();
 		}, lifetime());
 	}
 
@@ -202,25 +230,200 @@ public:
 	}
 
 protected:
-	bool eventFilter(QObject *object, QEvent *event) {
-		if (event->type() == QEvent::Paint) {
-			auto p = QPainter(this);
-			paintRipple(
-				p,
-				_st.rippleAreaPosition.x(),
-				_st.rippleAreaPosition.y(),
-				_rippleColorOverride ? &(*_rippleColorOverride)->c : nullptr);
-			_crossLineMuteAnimation.paint(p, _st.iconPosition, _progress);
-			return true;
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+
+		const auto &theme = Caelestia::ThemeManager::Instance();
+		const auto over = _overAnimation.value(isOver() ? 1. : 0.);
+		const auto down = _downAnimation.value(isDown() ? 1. : 0.);
+		const auto r = QRectF(rect());
+
+		const auto circleR = r.height() / 2.;
+		const auto toggledR = float64(style::ConvertScale(10));
+		const auto pressR = float64(style::ConvertScale(8));
+		const auto baseR = std::lerp(circleR, toggledR, _progress);
+		const auto radius = std::lerp(baseR, pressR, down);
+
+		const auto activeBg = _isGroup
+			? QColor(255, 255, 255, 42)
+			: theme.primaryContainerColor();
+		const auto activeFg = _isGroup
+			? QColor(255, 255, 255)
+			: theme.onPrimaryContainerColor();
+		const auto mutedBg = ResolveErrorContainer();
+		const auto mutedFg = ResolveOnErrorContainer(mutedBg);
+
+		const auto baseBg = anim::color(activeBg, mutedBg, _progress);
+		const auto fg = anim::color(activeFg, mutedFg, _progress);
+		const auto fill = StateLayer(baseBg, fg, 0.08 * over + 0.06 * down);
+
+		p.setPen(Qt::NoPen);
+		p.setBrush(fill);
+		p.drawRoundedRect(r, radius, radius);
+
+		paintRipple(
+			p,
+			0,
+			0,
+			_rippleColorOverride ? &(*_rippleColorOverride)->c : nullptr);
+
+		const auto iconSize = st::callTopBarMuteCrossLine.icon.size();
+		const auto pos = QPoint(
+			(width() - iconSize.width()) / 2,
+			(height() - iconSize.height()) / 2);
+		_crossLineMuteAnimation.paint(p, pos, _progress, fg);
+	}
+
+	void onStateChanged(State was, StateChangeSource source) override {
+		RippleButton::onStateChanged(was, source);
+		const auto nowOver = isOver();
+		const auto wasOver = bool(was & StateFlag::Over);
+		if (nowOver != wasOver) {
+			_overAnimation.start(
+				[=] { update(); },
+				nowOver ? 0. : 1.,
+				nowOver ? 1. : 0.,
+				kHoverDuration);
 		}
-		return QObject::eventFilter(object, event);
+		const auto nowDown = isDown();
+		const auto wasDown = bool(was & StateFlag::Down);
+		if (nowDown != wasDown) {
+			_downAnimation.start(
+				[=] { update(); },
+				nowDown ? 0. : 1.,
+				nowDown ? 1. : 0.,
+				kPressMorphDuration);
+		}
+	}
+
+	QImage prepareRippleMask() const override {
+		const auto r = int(base::SafeRound(
+			std::lerp(height() / 2., float64(style::ConvertScale(10)), _progress)));
+		return Ui::RippleAnimation::RoundRectMask(size(), r);
 	}
 
 private:
+	const bool _isGroup = false;
 	float64 _progress = 0.;
-
-	const style::IconButton &_st;
+	Ui::Animations::Simple _overAnimation;
+	Ui::Animations::Simple _downAnimation;
 	Ui::CrossLineAnimation _crossLineMuteAnimation;
+	const style::color *_rippleColorOverride = nullptr;
+
+};
+
+class Hangup final : public Ui::RippleButton {
+public:
+	Hangup(QWidget *parent, QString text)
+	: Ui::RippleButton(parent, st::callBarHangup.ripple)
+	, _text(std::move(text)) {
+		style::PaletteChanged(
+		) | rpl::on_next([=] {
+			update();
+		}, lifetime());
+	}
+
+	void setCompact(bool compact) {
+		if (_compact != compact) {
+			_compact = compact;
+			update();
+		}
+	}
+
+	[[nodiscard]] int desiredWidth(bool compact) const {
+		const auto h = style::ConvertScale(34);
+		if (compact || _text.isEmpty()) {
+			return h;
+		}
+		const auto iconW = st::callBarHangup.icon.width();
+		const auto textW = st::callBarLabel.font->width(_text);
+		return style::ConvertScale(12)
+			+ iconW
+			+ style::ConvertScale(6)
+			+ textW
+			+ style::ConvertScale(15);
+	}
+
+	void setRippleColorOverride(const style::color *colorOverride) {
+		_rippleColorOverride = colorOverride;
+	}
+
+protected:
+	void paintEvent(QPaintEvent *e) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+
+		const auto over = _overAnimation.value(isOver() ? 1. : 0.);
+		const auto down = _downAnimation.value(isDown() ? 1. : 0.);
+		const auto r = QRectF(rect());
+		const auto radius = std::lerp(
+			r.height() / 2.,
+			float64(style::ConvertScale(10)),
+			down);
+
+		const auto baseBg = ResolveErrorContainer();
+		const auto fg = ResolveOnErrorContainer(baseBg);
+		const auto fill = StateLayer(baseBg, fg, 0.08 * over + 0.06 * down);
+
+		p.setPen(Qt::NoPen);
+		p.setBrush(fill);
+		p.drawRoundedRect(r, radius, radius);
+
+		paintRipple(
+			p,
+			0,
+			0,
+			_rippleColorOverride ? &(*_rippleColorOverride)->c : nullptr);
+
+		const auto &icon = st::callBarHangup.icon;
+		if (_compact || _text.isEmpty()) {
+			icon.paintInCenter(p, rect(), fg);
+			return;
+		}
+		const auto iconX = style::ConvertScale(11);
+		const auto iconY = (height() - icon.height()) / 2;
+		icon.paint(p, iconX, iconY, width(), fg);
+
+		const auto &font = st::callBarLabel.font;
+		const auto textX = iconX + icon.width() + style::ConvertScale(5);
+		const auto textY = (height() - font->height) / 2 + font->ascent;
+		p.setFont(font);
+		p.setPen(fg);
+		p.drawText(textX, textY, _text);
+	}
+
+	void onStateChanged(State was, StateChangeSource source) override {
+		RippleButton::onStateChanged(was, source);
+		const auto nowOver = isOver();
+		const auto wasOver = bool(was & StateFlag::Over);
+		if (nowOver != wasOver) {
+			_overAnimation.start(
+				[=] { update(); },
+				nowOver ? 0. : 1.,
+				nowOver ? 1. : 0.,
+				kHoverDuration);
+		}
+		const auto nowDown = isDown();
+		const auto wasDown = bool(was & StateFlag::Down);
+		if (nowDown != wasDown) {
+			_downAnimation.start(
+				[=] { update(); },
+				nowDown ? 0. : 1.,
+				nowDown ? 1. : 0.,
+				kPressMorphDuration);
+		}
+	}
+
+	QImage prepareRippleMask() const override {
+		return Ui::RippleAnimation::RoundRectMask(size(), height() / 2);
+	}
+
+private:
+	QString _text;
+	bool _compact = false;
+	Ui::Animations::Simple _overAnimation;
+	Ui::Animations::Simple _downAnimation;
 	const style::color *_rippleColorOverride = nullptr;
 
 };
@@ -262,20 +465,36 @@ TopBar::TopBar(
 	: object_ptr<SignalBars>(nullptr))
 , _fullInfoLabel(this, st::callBarInfoLabel)
 , _shortInfoLabel(this, st::callBarInfoLabel)
-, _hangupLabel(_call
-	? object_ptr<Ui::LabelSimple>(
-		this,
-		st::callBarLabel,
-		tr::lng_call_bar_hangup(tr::now))
-	: object_ptr<Ui::LabelSimple>(nullptr))
-, _mute(this, st::callBarMuteToggle)
+, _mute(this, groupCall != nullptr)
 , _info(this)
-, _hangup(this, st::callBarHangup)
+, _hangup(
+	this,
+	_call ? tr::lng_call_bar_hangup(tr::now) : QString())
 , _gradients(Colors(), QPointF(), QPointF())
 , _updateDurationTimer([=] { updateDurationText(); }) {
 	initControls();
-	resize(width(), st::callBarHeight);
+	updateHeight();
 	setupInitialBrush();
+}
+
+bool TopBar::floatingMode() const {
+	return Caelestia::ThemeManager::Instance().floatingPanels();
+}
+
+QRect TopBar::pillRect() const {
+	const auto bottomGap = floatingMode() ? style::ConvertScale(8) : 0;
+	return QRect(0, 0, width(), std::max(0, height() - bottomGap));
+}
+
+void TopBar::updateHeight() {
+	const auto target = floatingMode()
+		? style::ConvertScale(54)
+		: style::ConvertScale(42);
+	if (height() != target) {
+		resize(width(), target);
+	}
+	updateControlsGeometry();
+	update();
 }
 
 void TopBar::setupInitialBrush() {
@@ -364,13 +583,14 @@ void TopBar::initControls() {
 			if (_groupCall) {
 				_groupBrush = QBrush(
 					_gradients.gradient(fromMuted, toMuted, value));
-				update();
 			}
 
 			const auto crossProgress = (crossFrom == crossTo)
 				? crossTo
 				: anim::interpolateToF(crossFrom, crossTo, value);
+			_muteProgress = crossProgress;
 			_mute->setProgress(crossProgress);
+			update();
 		};
 
 		_switchStateAnimation.stop();
@@ -395,15 +615,59 @@ void TopBar::initControls() {
 	}
 
 	if (const auto call = _call.get()) {
-		call->user()->session().changes().peerUpdates(
-			Data::PeerUpdate::Flag::Name
+		const auto user = call->user();
+		user->loadUserpic();
+		user->session().changes().peerUpdates(
+			Data::PeerUpdate::Flag::Name | Data::PeerUpdate::Flag::Photo
 		) | rpl::filter([=](const Data::PeerUpdate &update) {
 			// _user may change for the same Panel.
 			return (_call != nullptr) && (update.peer == _call->user());
-		}) | rpl::on_next([=] {
-			updateInfoLabels();
+		}) | rpl::on_next([=](const Data::PeerUpdate &u) {
+			if (u.flags & Data::PeerUpdate::Flag::Name) {
+				updateInfoLabels();
+			}
+			if (u.flags & Data::PeerUpdate::Flag::Photo) {
+				update();
+			}
+		}, lifetime());
+		user->session().downloaderTaskFinished(
+		) | rpl::on_next([=] {
+			if (_avatarRect.isValid()) {
+				update(_avatarRect);
+			}
 		}, lifetime());
 	}
+
+	Caelestia::ThemeManager::Instance().layoutChanges(
+	) | rpl::on_next([=] {
+		updateHeight();
+	}, lifetime());
+	Caelestia::ThemeManager::Instance().schemeChanges(
+	) | rpl::on_next([=] {
+		update();
+	}, lifetime());
+	Caelestia::Streamer::ActiveValue(
+	) | rpl::skip(1) | rpl::on_next([=] {
+		updateInfoLabels();
+		update();
+	}, lifetime());
+
+	_info->events(
+	) | rpl::on_next([=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::Enter) {
+			_infoHoverAnimation.start(
+				[=] { update(); },
+				0.,
+				1.,
+				kHoverDuration);
+		} else if (e->type() == QEvent::Leave) {
+			_infoHoverAnimation.start(
+				[=] { update(); },
+				1.,
+				0.,
+				kHoverDuration);
+		}
+	}, lifetime());
 
 	setInfoLabels();
 	_info->setClickedCallback([=] {
@@ -652,7 +916,11 @@ void TopBar::subscribeToMembersChanges(not_null<GroupCall*> call) {
 }
 
 void TopBar::updateUserpics() {
-	update(_mute->width(), 0, _userpics->maxWidth(), height());
+	update(
+		_mute->x() + _mute->width() + style::ConvertScale(6),
+		0,
+		_userpics->maxWidth(),
+		height());
 }
 
 void TopBar::updateInfoLabels() {
@@ -663,8 +931,13 @@ void TopBar::updateInfoLabels() {
 void TopBar::setInfoLabels() {
 	if (const auto call = _call.get()) {
 		const auto user = call->user();
-		const auto fullName = user->name();
-		const auto shortName = user->firstName;
+		const auto hideName = Caelestia::Streamer::HideNameOf(user);
+		const auto fullName = hideName
+			? (Caelestia::Streamer::DemoMode()
+				? Caelestia::Streamer::DemoName(user)
+				: Caelestia::Streamer::PlaceholderName())
+			: user->name();
+		const auto shortName = hideName ? fullName : user->firstName;
 		_fullInfoLabel->setText(fullName);
 		_shortInfoLabel->setText(shortName);
 	} else if (const auto group = _groupCall.get()) {
@@ -759,65 +1032,131 @@ void TopBar::resizeEvent(QResizeEvent *e) {
 }
 
 void TopBar::updateControlsGeometry() {
-	auto left = 0;
-	_mute->moveToLeft(left, 0);
+	const auto pill = pillRect();
+	const auto pillH = pill.height();
+	const auto padX = style::ConvertScale(6);
+
+	auto left = padX;
+	_mute->moveToLeft(left, (pillH - _mute->height()) / 2);
 	left += _mute->width();
-	if (_durationLabel) {
-		_durationLabel->moveToLeft(left, st::callBarLabelTop);
-		left += _durationLabel->width() + st::callBarSkip;
-	}
-	if (_userpicsWidth) {
-		const auto single = st::groupCallTopBarUserpics.size;
-		const auto skip = anim::interpolate(
-			0,
-			st::callBarSkip,
-			std::min(_userpicsWidth, single) / float64(single));
-		left += _userpicsWidth + skip;
-	}
-	if (_signalBars) {
-		_signalBars->moveToLeft(left, (height() - _signalBars->height()) / 2);
-		left += _signalBars->width() + st::callBarSkip;
-	}
 
-	auto right = st::callBarRightSkip;
-	if (_hangupLabel) {
-		_hangupLabel->moveToRight(right, st::callBarLabelTop);
-		right += _hangupLabel->width();
-	} else {
-		//right -= st::callBarRightSkip;
-	}
-	right += st::callBarHangup.width;
-	_hangup->setGeometryToRight(0, 0, right, height());
-	_info->setGeometryToLeft(
-		_mute->width(),
-		0,
-		width() - _mute->width() - _hangup->width(),
-		height());
-
-	auto fullWidth = _fullInfoLabel->textMaxWidth();
-	auto showFull = !_shortInfoLabel
-		|| (left + fullWidth + right <= width());
-	auto setInfoLabelGeometry = [this, left, right](auto &&infoLabel) {
-		auto minPadding = std::max(left, right);
-		auto infoWidth = infoLabel->textMaxWidth();
-		auto infoLeft = (width() - infoWidth) / 2;
-		if (infoLeft < minPadding) {
-			infoLeft = left;
-			infoWidth = width() - left - right;
+	_statusChipRect = QRect();
+	if (_call) {
+		const auto chipGap = style::ConvertScale(8);
+		const auto chipPadX = style::ConvertScale(11);
+		const auto chipH = std::min(style::ConvertScale(32), std::max(pillH - 4, 1));
+		const auto chipLeft = left + chipGap;
+		left = chipLeft + chipPadX;
+		if (_durationLabel) {
+			_durationLabel->moveToLeft(
+				left,
+				(pillH - _durationLabel->height()) / 2);
+			left += _durationLabel->width() + style::ConvertScale(8);
 		}
-		infoLabel->setGeometryToLeft(infoLeft, st::callBarLabelTop, infoWidth, st::callBarInfoLabel.style.font->height);
+		if (_signalBars) {
+			_signalBars->moveToLeft(left, (pillH - _signalBars->height()) / 2);
+			left += _signalBars->width();
+		}
+		const auto chipRight = left + chipPadX;
+		_statusChipRect = QRect(
+			chipLeft,
+			(pillH - chipH) / 2,
+			std::max(0, chipRight - chipLeft),
+			chipH);
+		left = chipRight + style::ConvertScale(10);
+	} else {
+		if (_userpicsWidth) {
+			const auto single = st::groupCallTopBarUserpics.size;
+			const auto skip = anim::interpolate(
+				0,
+				st::callBarSkip,
+				std::min(_userpicsWidth, single) / float64(single));
+			left += style::ConvertScale(8) + _userpicsWidth + skip;
+		}
+	}
+
+	const auto hangupH = std::min(style::ConvertScale(34), std::max(pillH - 4, 1));
+	const auto hangupFullW = _hangup->desiredWidth(false);
+	const auto hangupCompactW = _hangup->desiredWidth(true);
+	const auto avatarSize = _call ? style::ConvertScale(28) : 0;
+	const auto avatarGap = _call ? style::ConvertScale(10) : 0;
+	const auto fullNameW = _fullInfoLabel->textMaxWidth();
+	const auto shortNameW = _shortInfoLabel
+		? _shortInfoLabel->textMaxWidth()
+		: fullNameW;
+	const auto hangupCompact = (left + shortNameW + avatarSize + avatarGap
+		+ hangupFullW + padX + style::ConvertScale(24) > width());
+	const auto hangupW = hangupCompact ? hangupCompactW : hangupFullW;
+	_hangup->setCompact(hangupCompact);
+	_hangup->setGeometryToRight(
+		padX,
+		(pillH - hangupH) / 2,
+		hangupW,
+		hangupH);
+	const auto right = padX + hangupW + style::ConvertScale(10);
+
+	_info->setGeometryToLeft(
+		_mute->x() + _mute->width(),
+		0,
+		std::max(0, width() - (_mute->x() + _mute->width()) - right + style::ConvertScale(4)),
+		pillH);
+
+	const auto availW = std::max(0, width() - left - right);
+	const auto showAvatar = _call && (availW >= avatarSize + avatarGap + style::ConvertScale(48));
+	const auto avatarTotal = showAvatar ? (avatarSize + avatarGap) : 0;
+	const auto showFull = !_shortInfoLabel
+		|| (avatarTotal + fullNameW <= availW);
+
+	const auto labelH = st::callBarInfoLabel.style.font->height;
+	const auto labelTop = (pillH - labelH) / 2;
+	_avatarRect = QRect();
+	_infoPillRect = QRect();
+
+	const auto placeCenter = [&](not_null<Ui::FlatLabel*> label) {
+		const auto textW = std::min(label->textMaxWidth(), std::max(0, availW - avatarTotal));
+		const auto totalW = avatarTotal + textW;
+		const auto minSide = std::max(left, right);
+		auto groupLeft = (width() - totalW) / 2;
+		if (groupLeft < minSide || groupLeft + totalW > width() - minSide) {
+			groupLeft = left + std::max(0, (availW - totalW) / 2);
+		}
+		if (showAvatar) {
+			_avatarRect = QRect(
+				groupLeft,
+				(pillH - avatarSize) / 2,
+				avatarSize,
+				avatarSize);
+		}
+		label->setGeometryToLeft(
+			groupLeft + avatarTotal,
+			labelTop,
+			textW,
+			labelH);
+		if (totalW > 0) {
+			const auto hoverH = std::min(style::ConvertScale(34), pillH - 4);
+			const auto hPad = style::ConvertScale(12);
+			_infoPillRect = QRect(
+				std::max(left - style::ConvertScale(4), groupLeft - hPad),
+				(pillH - hoverH) / 2,
+				std::min(availW + style::ConvertScale(8), totalW + 2 * hPad),
+				hoverH);
+		}
 	};
 
 	_fullInfoLabel->setVisible(showFull);
-	setInfoLabelGeometry(_fullInfoLabel);
+	if (showFull) {
+		placeCenter(_fullInfoLabel);
+	}
 	if (_shortInfoLabel) {
 		_shortInfoLabel->setVisible(!showFull);
-		setInfoLabelGeometry(_shortInfoLabel);
+		if (!showFull) {
+			placeCenter(_shortInfoLabel);
+		}
 	}
 
 	_gradients.set_points(
-		QPointF(0, st::callBarHeight / 2),
-		QPointF(width(), st::callBarHeight / 2));
+		QPointF(0, pillH / 2.),
+		QPointF(width(), pillH / 2.));
 	if (!_switchStateAnimation.animating()) {
 		_switchStateCallback(1.);
 	}
@@ -825,15 +1164,105 @@ void TopBar::updateControlsGeometry() {
 
 void TopBar::paintEvent(QPaintEvent *e) {
 	auto p = QPainter(this);
-	auto brush = _groupCall
-		? _groupBrush
-		: (_muted ? st::callBarBgMuted : st::callBarBg);
-	p.fillRect(e->rect(), std::move(brush));
+	auto hq = PainterHighQualityEnabler(p);
+
+	const auto pill = QRectF(pillRect());
+	if (pill.isEmpty()) {
+		return;
+	}
+	const auto floating = floatingMode();
+	const auto radius = floating ? (pill.height() / 2.) : 0.;
+	const auto &theme = Caelestia::ThemeManager::Instance();
+
+	if (radius > 0.) {
+		auto clip = QPainterPath();
+		clip.addRoundedRect(pill, radius, radius);
+		p.setClipPath(clip);
+	}
+
+	if (_groupCall) {
+		p.fillRect(pill, _groupBrush);
+	} else {
+		const auto bg = theme.surfaceContainerColor().isValid()
+			? theme.surfaceContainerColor()
+			: st::callBarBgMuted->c;
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawRect(pill);
+	}
+
+	if (_statusChipRect.isValid() && _call) {
+		const auto activeChip = theme.secondaryContainerColor().isValid()
+			? theme.secondaryContainerColor()
+			: st::callBarBg->c;
+		const auto mutedChip = theme.surfaceContainerHighestColor().isValid()
+			? theme.surfaceContainerHighestColor()
+			: st::callBarBgMuted->c;
+		const auto chipBg = anim::color(activeChip, mutedChip, _muteProgress);
+		const auto chipR = _statusChipRect.height() / 2.;
+		p.setPen(Qt::NoPen);
+		p.setBrush(chipBg);
+		p.drawRoundedRect(QRectF(_statusChipRect), chipR, chipR);
+	}
+
+	const auto infoHover = _infoHoverAnimation.value(_info->isOver() ? 1. : 0.);
+	if (infoHover > 0.01 && _infoPillRect.isValid()) {
+		const auto hoverFill = _groupCall
+			? QColor(255, 255, 255, int(base::SafeRound(28 * infoHover)))
+			: [&] {
+				auto c = theme.surfaceContainerHighestColor();
+				c.setAlphaF(infoHover);
+				return c;
+			}();
+		p.setPen(Qt::NoPen);
+		p.setBrush(hoverFill);
+		const auto r = _infoPillRect.height() / 2.;
+		p.drawRoundedRect(QRectF(_infoPillRect), r, r);
+	}
+
+	if (_avatarRect.isValid()) {
+		if (const auto call = _call.get()) {
+			const auto user = call->user();
+			if (Caelestia::Streamer::HideAvatarOf(user)) {
+				p.setPen(Qt::NoPen);
+				p.setBrush(theme.secondaryContainerColor());
+				p.drawEllipse(QRectF(_avatarRect));
+			} else {
+				user->paintUserpic(
+					p,
+					_peerUserpic,
+					_avatarRect.x(),
+					_avatarRect.y(),
+					_avatarRect.width());
+			}
+		}
+	}
 
 	if (_userpicsWidth) {
 		const auto size = st::groupCallTopBarUserpics.size;
-		const auto top = (height() - size) / 2;
-		_userpics->paint(p, _mute->width(), top, size);
+		const auto top = (pill.height() - size) / 2;
+		_userpics->paint(
+			p,
+			_mute->x() + _mute->width() + style::ConvertScale(8),
+			top,
+			size);
+	}
+
+	if (floating && radius > 0.) {
+		const auto edgeStyle = Caelestia::PanelEdgeStyle();
+		if (edgeStyle == 1) {
+			auto border = theme.outlineVariantColor();
+			if (border.isValid()) {
+				const auto dark = theme.liveSchemeSync()
+					? theme.currentScheme().dark
+					: (st::windowBg->c.lightnessF() < 0.5);
+				border.setAlphaF(dark ? 0.16 : 0.12);
+				p.setClipping(false);
+				p.setBrush(Qt::NoBrush);
+				p.setPen(QPen(border, std::max(1.0, float64(st::lineWidth))));
+				p.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+			}
+		}
 	}
 }
 

@@ -549,9 +549,9 @@ void ConfirmContactBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void ConfirmContactBox::paintEvent(QPaintEvent *e) {
-	auto p = QPainter(this);
+	BoxContent::paintEvent(e);
 
-	p.fillRect(e->rect(), st::boxBg);
+	auto p = QPainter(this);
 
 	const auto theme = controller()->defaultChatTheme().get();
 	auto context = theme->preparePaintContext(

@@ -184,9 +184,12 @@ namespace {
 }
 
 constexpr auto kPreloadCount = 3;
-constexpr auto kMaxZoomLevel = 7; // x8
-constexpr auto kZoomToScreenLevel = 1024;
-constexpr auto kPinchZoomStep = 0.25;
+constexpr auto kMinZoomScale = 0.05;
+constexpr auto kMaxZoomScale = 32.;
+constexpr auto kMinZoomedDimension = 32.;
+constexpr auto kMaxZoomedDimension = 65536.;
+constexpr auto kZoomStepFactor = 1.18;
+constexpr auto kPanKeepVisible = 80;
 constexpr auto kOverlayLoaderPriority = 2;
 constexpr auto kSeekTimeMsLong = 10 * crl::time(1000);
 constexpr auto kFrameStepThrottleMs = crl::time(150);
@@ -811,8 +814,15 @@ OverlayWidget::OverlayWidget()
 			handleKeyRelease(static_cast<QKeyEvent*>(e.get()));
 		} else if (e->type() == QEvent::WindowStateChange) {
 			const auto state = window()->windowState();
-			if (state == Qt::WindowMinimized || Platform::IsMac()) {
-			} else if (state == Qt::WindowMaximized) {
+			if ((state & Qt::WindowMinimized) || Platform::IsMac()) {
+			} else if (state & Qt::WindowFullScreen) {
+				if (!_fullscreen || _windowed || _wasWindowedMode) {
+					_fullscreen = true;
+					_windowed = false;
+					_wasWindowedMode = false;
+					savePosition();
+				}
+			} else if (state & Qt::WindowMaximized) {
 				if (_fullscreen || _windowed) {
 					_fullscreen = _windowed = false;
 					savePosition();
@@ -833,9 +843,6 @@ OverlayWidget::OverlayWidget()
 					}
 				}
 			} else if (_fullscreen || _windowed) {
-			} else if (state == Qt::WindowFullScreen) {
-				_fullscreen = true;
-				savePosition();
 			} else {
 				_windowed = true;
 				savePosition();
@@ -1128,7 +1135,13 @@ void OverlayWidget::refreshLang() {
 }
 
 void OverlayWidget::moveToScreen(bool inMove) {
-	if (!_fullscreen || _wasWindowedMode) {
+	initFullScreen();
+	if (_windowed || _wasWindowedMode) {
+		return;
+	}
+	if (Platform::IsWayland() && !isHidden()) {
+		return;
+	} else if (!_fullscreen && !Platform::IsWayland()) {
 		return;
 	}
 	const auto applicationWindow = Core::App().activeWindow()
@@ -1151,6 +1164,16 @@ void OverlayWidget::moveToScreen(bool inMove) {
 #endif // Qt < 6.0.0
 		DEBUG_LOG(("Viewer Pos: New actual screen: %1")
 			.arg(screenList.indexOf(_window->screen())));
+	}
+	if (!_fullscreen && Platform::IsWayland()) {
+		const auto screen = _window->screen();
+		if ((activeWindowScreen && myScreen != activeWindowScreen)
+			|| (screen && _window->size() == screen->geometry().size())) {
+			_window->resize(
+				st::mediaviewDefaultWidth,
+				st::mediaviewDefaultHeight);
+		}
+		return;
 	}
 	updateGeometry(inMove);
 }
@@ -1284,6 +1307,9 @@ void OverlayWidget::updateGeometryToScreen(bool inMove) {
 	// all, so screen() is nullptr.
 	const auto screen = _window->screen();
 	if (!screen) {
+		return;
+	}
+	if (Platform::IsWayland() && !_window->isHidden()) {
 		return;
 	}
 	if constexpr (Platform::IsWindows()) {
@@ -2848,6 +2874,19 @@ QRect OverlayWidget::finalContentRect() const {
 	return { _x, _y, _w, _h };
 }
 
+QRect OverlayWidget::visualContentRect() const {
+	const auto rect = finalContentRect();
+	if ((finalContentRotation() % 180) != 90) {
+		return rect;
+	}
+	const auto center = rect.center();
+	return QRect(
+		center.x() - rect.height() / 2,
+		center.y() - rect.width() / 2,
+		rect.height(),
+		rect.width());
+}
+
 OverlayWidget::ContentGeometry OverlayWidget::contentGeometry() const {
 	if (_stories) {
 		auto result = storiesContentGeometry(_stories->contentLayout());
@@ -2961,7 +3000,7 @@ void OverlayWidget::resizeContentByScreenSize() {
 		_y = content.y();
 		_w = content.width();
 		_h = content.height();
-		_zoom = 0;
+		_zoomScale = 1.;
 		updateNavigationControlsGeometry();
 		if (_videoStream) {
 			_videoStream->updateGeometry(_x, _y, _w, _h);
@@ -2982,33 +3021,22 @@ void OverlayWidget::resizeContentByScreenSize() {
 		if (_height * result > outerh) {
 			result = float64(outerh) / _height;
 		}
-		if (result >= 1.) {
-			result -= 1.;
-		} else {
-			result = 1. - (1. / result);
-		}
 		return result;
 	};
 	if (_width > 0 && _height > 0) {
 		_zoomToDefault = countZoomFor(availableWidth, _availableHeight);
 		_zoomToScreen = countZoomFor(width(), _maxUsedHeight);
 	} else {
-		_zoomToDefault = _zoomToScreen = 0;
+		_zoomToDefault = _zoomToScreen = 1.;
 	}
 	const auto usew = _fullScreenVideo ? width() : availableWidth;
 	const auto useh = _fullScreenVideo ? _maxUsedHeight : _availableHeight;
 	if ((_width > usew) || (_height > useh) || _fullScreenVideo) {
-		const auto use = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
-		_zoom = kZoomToScreenLevel;
-		if (use >= 0) {
-			_w = int(base::SafeRound(_width * (use + 1)));
-			_h = int(base::SafeRound(_height * (use + 1)));
-		} else {
-			_w = int(base::SafeRound(_width / (-use + 1)));
-			_h = int(base::SafeRound(_height / (-use + 1)));
-		}
+		_zoomScale = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
+		_w = std::max(1, int(base::SafeRound(_width * _zoomScale)));
+		_h = std::max(1, int(base::SafeRound(_height * _zoomScale)));
 	} else {
-		_zoom = 0;
+		_zoomScale = 1.;
 		_w = _width;
 		_h = _height;
 	}
@@ -3100,82 +3128,57 @@ bool OverlayWidget::radialAnimationCallback(crl::time now) {
 	return true;
 }
 
-void OverlayWidget::zoomIn(std::optional<QPoint> anchor) {
-	auto newZoom = _zoom;
-	const auto full = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
-	if (newZoom == kZoomToScreenLevel) {
-		if (int(std::ceil(full)) <= kMaxZoomLevel) {
-			newZoom = int(std::ceil(full));
-		}
-	} else {
-		if (newZoom < full && (newZoom + 1 > full || (full > kMaxZoomLevel && newZoom == kMaxZoomLevel))) {
-			newZoom = kZoomToScreenLevel;
-		} else if (newZoom < kMaxZoomLevel) {
-			++newZoom;
-		}
+float64 OverlayWidget::defaultZoomScale() const {
+	if (_fullScreenVideo) {
+		return _zoomToScreen;
 	}
-	zoomUpdate(newZoom, anchor);
+	return ((_width > width()) || (_height > _availableHeight))
+		? _zoomToDefault
+		: 1.;
+}
+
+void OverlayWidget::zoomIn(std::optional<QPoint> anchor) {
+	zoomByFactor(kZoomStepFactor, anchor, true);
 }
 
 void OverlayWidget::zoomOut(std::optional<QPoint> anchor) {
-	auto newZoom = _zoom;
-	const auto full = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
-	if (newZoom == kZoomToScreenLevel) {
-		if (int(std::floor(full)) >= -kMaxZoomLevel) {
-			newZoom = int(std::floor(full));
-		}
-	} else {
-		if (newZoom > full && (newZoom - 1 < full || (full < -kMaxZoomLevel && newZoom == -kMaxZoomLevel))) {
-			newZoom = kZoomToScreenLevel;
-		} else if (newZoom > -kMaxZoomLevel) {
-			--newZoom;
-		}
-	}
-	zoomUpdate(newZoom, anchor);
+	zoomByFactor(1. / kZoomStepFactor, anchor, true);
 }
 
-void OverlayWidget::zoomReset() {
+void OverlayWidget::zoomByFactor(
+		float64 factor,
+		std::optional<QPoint> anchor,
+		bool animate) {
+	if (_stories || _fullScreenVideo || factor <= 0.) {
+		return;
+	}
+	setZoomScale(_zoomScale * factor, false, anchor, false, animate);
+}
+
+void OverlayWidget::zoomReset(std::optional<QPoint> anchor) {
 	if (_stories || _fullScreenVideo) {
 		return;
 	}
-	auto newZoom = _zoom;
-	const auto full = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
-	if (_zoom == 0) {
-		if (int(std::floor(full)) == int(std::ceil(full))
-			&& int(base::SafeRound(full)) >= -kMaxZoomLevel
-			&& int(base::SafeRound(full)) <= kMaxZoomLevel) {
-			newZoom = int(base::SafeRound(full));
-		} else {
-			newZoom = kZoomToScreenLevel;
-		}
+	const auto contentSize = videoShown()
+		? style::ConvertScale(videoSize())
+		: QSize(_width, _height);
+	if (contentSize.isEmpty()) {
+		return;
+	}
+	const auto defScale = defaultZoomScale();
+	const auto defW = std::max(1, int(base::SafeRound(contentSize.width() * defScale)));
+	const auto defH = std::max(1, int(base::SafeRound(contentSize.height() * defScale)));
+	const auto defX = (width() - defW) / 2;
+	const auto defY = _skipTop + (_availableHeight - defH) / 2;
+	const auto atDefault = (std::abs(_zoomScale - defScale) <= 0.01)
+		&& (std::abs(_x - defX) <= 2)
+		&& (std::abs(_y - defY) <= 2);
+	if (!atDefault) {
+		setZoomScale(defScale, true, std::nullopt, true, true);
 	} else {
-		newZoom = 0;
+		const auto target = (defScale < 0.99) ? 1. : 2.;
+		setZoomScale(target, true, anchor, !anchor.has_value(), true);
 	}
-	_x = -_width / 2;
-	_y = _skipTop - (_height / 2);
-	float64 z = (_zoom == kZoomToScreenLevel) ? full : _zoom;
-	if (z >= 0) {
-		_x = int(base::SafeRound(_x * (z + 1)));
-		_y = int(base::SafeRound(_y * (z + 1)));
-	} else {
-		_x = int(base::SafeRound(_x / (-z + 1)));
-		_y = int(base::SafeRound(_y / (-z + 1)));
-	}
-	_x += width() / 2;
-	_y += _availableHeight / 2;
-	update();
-	zoomUpdate(newZoom);
-}
-
-void OverlayWidget::zoomUpdate(
-		int32 &newZoom,
-		std::optional<QPoint> anchor) {
-	if (newZoom != kZoomToScreenLevel) {
-		while ((newZoom < 0 && (-newZoom + 1) > _w) || (-newZoom + 1) > _h) {
-			++newZoom;
-		}
-	}
-	setZoomLevel(newZoom, false, anchor);
 }
 
 void OverlayWidget::clearSession() {
@@ -3200,6 +3203,7 @@ void OverlayWidget::clearSession() {
 	_fullScreenVideo = false;
 	_caption.clear();
 	_sharedMedia = nullptr;
+	_pendingSharedMediaDelta = 0;
 	_userPhotos = nullptr;
 	_instantViewMedia = nullptr;
 	_instantViewMediaData = std::nullopt;
@@ -3449,7 +3453,7 @@ void OverlayWidget::dropdownHidden() {
 
 void OverlayWidget::handleScreenChanged(not_null<QScreen*> screen) {
 	subscribeToScreenGeometry();
-	if (isHidden()) {
+	if (isHidden() || Platform::IsWayland()) {
 		return;
 	}
 
@@ -4224,6 +4228,9 @@ void OverlayWidget::validateSharedMedia(int extendDelta) {
 			const auto before = ((extendDelta < 0) != reversed);
 			(before ? limitBefore : limitAfter) += covered;
 		}
+		if (!extendDelta) {
+			_pendingSharedMediaDelta = 0;
+		}
 		_sharedMedia = std::make_unique<SharedMedia>(*key);
 		auto viewer = reversed
 			? SharedMediaWithLastReversedViewer
@@ -4241,6 +4248,7 @@ void OverlayWidget::validateSharedMedia(int extendDelta) {
 		_sharedMedia = nullptr;
 		_sharedMediaData = std::nullopt;
 		_sharedMediaDataKey = std::nullopt;
+		_pendingSharedMediaDelta = 0;
 	}
 }
 
@@ -4248,6 +4256,7 @@ void OverlayWidget::handleSharedMediaUpdate(SharedMediaWithLastSlice &&update) {
 	if ((!_photo && !_document) || !_sharedMedia) {
 		_sharedMediaData = std::nullopt;
 		_sharedMediaDataKey = std::nullopt;
+		_pendingSharedMediaDelta = 0;
 	} else {
 		_sharedMediaData = std::move(update);
 		_sharedMediaDataKey = _sharedMedia->key;
@@ -4255,6 +4264,16 @@ void OverlayWidget::handleSharedMediaUpdate(SharedMediaWithLastSlice &&update) {
 	findCurrent();
 	updateControls();
 	preloadData(0);
+	if (const auto delta = _pendingSharedMediaDelta; delta && _sharedMediaData) {
+		if (const auto entity = nextSharedMediaEntity(delta)) {
+			if (entity->valid()) {
+				_pendingSharedMediaDelta = 0;
+				moveToEntity(*entity, delta);
+			}
+		} else if (_index) {
+			_pendingSharedMediaDelta = 0;
+		}
+	}
 }
 
 std::optional<OverlayWidget::UserPhotosKey> OverlayWidget::userPhotosKey() const {
@@ -6447,12 +6466,15 @@ void OverlayWidget::playbackToggleFullScreen() {
 	}
 	_fullScreenVideo = !_fullScreenVideo;
 	if (_fullScreenVideo) {
-		_fullScreenZoomCache = _zoom;
+		_fullScreenZoomCache = _zoomScale;
 	}
 	resizeCenteredControls();
 	recountSkipTop();
-	setZoomLevel(
-		_fullScreenVideo ? kZoomToScreenLevel : _fullScreenZoomCache,
+	setZoomScale(
+		_fullScreenVideo ? _zoomToScreen : _fullScreenZoomCache,
+		true,
+		std::nullopt,
+		true,
 		true);
 	if (_streamed->controls) {
 		if (!_fullScreenVideo) {
@@ -7962,7 +7984,18 @@ void OverlayWidget::handleKeyPress(not_null<QKeyEvent*> e) {
 			zoomIn();
 		} else if (key == Qt::Key_Minus || key == Qt::Key_Underscore) {
 			zoomOut();
+		} else if (key == Qt::Key_0) {
+			zoomReset();
 		}
+	} else if (!_stories && !_fullScreenVideo && !_streamed
+		&& (key == Qt::Key_Plus || key == Qt::Key_Equal)) {
+		zoomIn();
+	} else if (!_stories && !_fullScreenVideo && !_streamed
+		&& (key == Qt::Key_Minus || key == Qt::Key_Underscore)) {
+		zoomOut();
+	} else if (!_stories && !_fullScreenVideo && !_streamed
+		&& key == Qt::Key_0) {
+		zoomReset();
 	} else if (_stories) {
 		_stories->tryProcessKeyInput(e);
 	}
@@ -7986,6 +8019,17 @@ void OverlayWidget::handleWheelEvent(not_null<QWheelEvent*> e) {
 	constexpr auto step = int(QWheelEvent::DefaultDeltasPerStep);
 
 	const auto angle = e->angleDelta();
+	const auto anchor = zoomAnchor(e->globalPosition());
+	if (e->modifiers().testFlag(Qt::ControlModifier)) {
+		if (!_stories && !_fullScreenVideo && angle.y() != 0) {
+			const auto factor = std::pow(
+				kZoomStepFactor,
+				float64(angle.y()) / QWheelEvent::DefaultDeltasPerStep);
+			zoomByFactor(factor, anchor, true);
+		}
+		_verticalWheelDelta = 0;
+		return;
+	}
 	if (_swipeNavigating || std::abs(angle.x()) > std::abs(angle.y())) {
 		_verticalWheelDelta = 0;
 		return;
@@ -7993,21 +8037,16 @@ void OverlayWidget::handleWheelEvent(not_null<QWheelEvent*> e) {
 	const auto acceptForJump = !_stories
 		&& ((e->source() == Qt::MouseEventNotSynthesized)
 			|| (e->source() == Qt::MouseEventSynthesizedBySystem));
-	const auto anchor = zoomAnchor(e->globalPosition());
 	_verticalWheelDelta += angle.y();
 	while (std::abs(_verticalWheelDelta) >= step) {
 		if (_verticalWheelDelta < 0) {
 			_verticalWheelDelta += step;
-			if (e->modifiers().testFlag(Qt::ControlModifier)) {
-				zoomOut(anchor);
-			} else if (acceptForJump) {
+			if (acceptForJump) {
 				moveToNext(1);
 			}
 		} else {
 			_verticalWheelDelta -= step;
-			if (e->modifiers().testFlag(Qt::ControlModifier)) {
-				zoomIn(anchor);
-			} else if (acceptForJump) {
+			if (acceptForJump) {
 				moveToNext(-1);
 			}
 		}
@@ -8045,7 +8084,7 @@ void OverlayWidget::setupSwipeNavigation() {
 		}
 	};
 	auto init = [=](Ui::Controls::SwipeHandlerInitData data) {
-		if (_stories) {
+		if (_stories || (contentShown() && visualContentRect().width() > width())) {
 			return Ui::Controls::SwipeHandlerFinishData();
 		}
 		const auto next = (data.direction == Qt::LeftToRight);
@@ -8065,7 +8104,6 @@ void OverlayWidget::setupSwipeNavigation() {
 
 bool OverlayWidget::handleNativeGesture(not_null<QNativeGestureEvent*> e) {
 	if (e->gestureType() == Qt::BeginNativeGesture) {
-		_pinchZoomAccumulated = 0.;
 		_zoomAtLimit = false;
 		return false;
 	} else if (e->gestureType() != Qt::ZoomNativeGesture) {
@@ -8073,25 +8111,14 @@ bool OverlayWidget::handleNativeGesture(not_null<QNativeGestureEvent*> e) {
 	} else if (_stories || _fullScreenVideo) {
 		return false;
 	}
-	const auto stepZoom = [&](auto &&zoom) {
-		const auto before = _zoom;
-		zoom();
-		if (_zoom != before) {
-			_zoomAtLimit = false;
-		} else if (!_zoomAtLimit) {
-			_zoomAtLimit = true;
-			base::Platform::Haptic();
-		}
-	};
 	const auto anchor = zoomAnchor(e->globalPos());
-	_pinchZoomAccumulated += e->value();
-	while (_pinchZoomAccumulated >= kPinchZoomStep) {
-		_pinchZoomAccumulated -= kPinchZoomStep;
-		stepZoom([&] { zoomIn(anchor); });
-	}
-	while (_pinchZoomAccumulated <= -kPinchZoomStep) {
-		_pinchZoomAccumulated += kPinchZoomStep;
-		stepZoom([&] { zoomOut(anchor); });
+	const auto before = _zoomScale;
+	zoomByFactor(std::exp(e->value()), anchor, false);
+	if (std::abs(_zoomScale - before) > 1e-6) {
+		_zoomAtLimit = false;
+	} else if (!_zoomAtLimit) {
+		_zoomAtLimit = true;
+		base::Platform::Haptic();
 	}
 	return true;
 }
@@ -8100,52 +8127,64 @@ QPoint OverlayWidget::zoomAnchor(QPointF globalPosition) const {
 	return _widget->mapFromGlobal(globalPosition.toPoint());
 }
 
-void OverlayWidget::setZoomLevel(
-		int newZoom,
+void OverlayWidget::setZoomScale(
+		float64 newScale,
 		bool force,
-		std::optional<QPoint> anchor) {
-	if (_stories
-		|| (!force && _zoom == newZoom)
-		|| (_fullScreenVideo && newZoom != kZoomToScreenLevel)) {
+		std::optional<QPoint> anchor,
+		bool recenter,
+		bool animate) {
+	if (_stories || (_fullScreenVideo && !force)) {
 		return;
 	}
 
-	const auto full = _fullScreenVideo ? _zoomToScreen : _zoomToDefault;
-	float64 nx, ny, z = (_zoom == kZoomToScreenLevel) ? full : _zoom;
 	const auto contentSize = videoShown()
 		? style::ConvertScale(videoSize())
 		: QSize(_width, _height);
+	if (contentSize.isEmpty()) {
+		return;
+	}
+
+	const auto defScale = defaultZoomScale();
+	const auto maxDim = std::max(contentSize.width(), contentSize.height());
+	const auto minScale = std::min(
+		defScale,
+		std::max(kMinZoomScale, kMinZoomedDimension / maxDim));
+	const auto maxScale = std::max(
+		defScale,
+		std::min(kMaxZoomScale, kMaxZoomedDimension / maxDim));
+	if (!_fullScreenVideo) {
+		newScale = std::clamp(newScale, minScale, maxScale);
+	}
+	if (!force && !recenter && std::abs(_zoomScale - newScale) < 1e-6) {
+		return;
+	}
+
 	const auto anchorX = anchor ? float64(anchor->x()) : (width() / 2.);
 	const auto anchorY = anchor
 		? float64(anchor->y())
-		: (_availableHeight / 2.);
+		: (_skipTop + _availableHeight / 2.);
+	const auto oldScale = (_w > 0)
+		? (float64(_w) / contentSize.width())
+		: _zoomScale;
+	const auto nx = (_x - anchorX) / oldScale;
+	const auto ny = (_y - anchorY) / oldScale;
 	_oldGeometry = contentGeometry();
 	_geometryAnimation.stop();
 
-	_w = contentSize.width();
-	_h = contentSize.height();
-	if (z >= 0) {
-		nx = (_x - anchorX) / (z + 1);
-		ny = (_y - anchorY) / (z + 1);
+	_zoomScale = newScale;
+	_w = std::max(1, int(base::SafeRound(contentSize.width() * newScale)));
+	_h = std::max(1, int(base::SafeRound(contentSize.height() * newScale)));
+	if (recenter) {
+		_x = (width() - _w) / 2;
+		_y = _fullScreenVideo
+			? (_minUsedTop + (_maxUsedHeight - _h) / 2)
+			: (_skipTop + (_availableHeight - _h) / 2);
 	} else {
-		nx = (_x - anchorX) * (-z + 1);
-		ny = (_y - anchorY) * (-z + 1);
-	}
-	_zoom = newZoom;
-	z = (_zoom == kZoomToScreenLevel) ? full : _zoom;
-	if (z > 0) {
-		_w = int(base::SafeRound(_w * (z + 1)));
-		_h = int(base::SafeRound(_h * (z + 1)));
-		_x = int(base::SafeRound(nx * (z + 1) + anchorX));
-		_y = int(base::SafeRound(ny * (z + 1) + anchorY));
-	} else {
-		_w = int(base::SafeRound(_w / (-z + 1)));
-		_h = int(base::SafeRound(_h / (-z + 1)));
-		_x = int(base::SafeRound(nx / (-z + 1) + anchorX));
-		_y = int(base::SafeRound(ny / (-z + 1) + anchorY));
+		_x = int(base::SafeRound(nx * newScale + anchorX));
+		_y = int(base::SafeRound(ny * newScale + anchorY));
 	}
 	snapXY();
-	if (_opengl) {
+	if (_opengl && animate) {
 		_geometryAnimation.start(
 			[=] { update(); },
 			0.,
@@ -8261,6 +8300,7 @@ void OverlayWidget::setContext(
 		not_null<PeerData*>,
 		StoriesContext> context) {
 	_screenshotProtectionLifetime.destroy();
+	_pendingSharedMediaDelta = 0;
 	if (const auto item = std::get_if<ItemContext>(&context)) {
 		if (_message != item->item) {
 			checkSingleViewMediaBurn();
@@ -8455,13 +8495,18 @@ bool OverlayWidget::moveToNext(int delta) {
 	if (_stories) {
 		return _stories->subjumpFor(delta);
 	} else if (!_index) {
+		if (_sharedMedia) {
+			_pendingSharedMediaDelta = delta;
+		}
 		return false;
 	} else if (_gallery || _instantViewMediaData || !_sharedMediaData) {
 		return moveToEntity(entityByIndex(*_index + delta), delta);
 	} else if (const auto entity = nextSharedMediaEntity(delta)) {
 		if (entity->valid()) {
+			_pendingSharedMediaDelta = 0;
 			return moveToEntity(*entity, delta);
 		}
+		_pendingSharedMediaDelta = delta;
 		validateSharedMedia(delta);
 		return true;
 	}
@@ -8588,7 +8633,7 @@ void OverlayWidget::handleMousePress(
 			}
 		}
 	} else if (button == Qt::MiddleButton) {
-		zoomReset();
+		zoomReset(position);
 	}
 	activateControls();
 }
@@ -8621,19 +8666,43 @@ bool OverlayWidget::handleDoubleClick(
 }
 
 void OverlayWidget::snapXY() {
-	auto xmin = width() - _w, xmax = 0;
-	auto ymin = height() - _h, ymax = _minUsedTop;
-	accumulate_min(xmin, (width() - _w) / 2);
-	accumulate_max(xmax, (width() - _w) / 2);
-	const auto centerY = _fullScreenVideo
-		? (_minUsedTop + (_maxUsedHeight - _h) / 2)
-		: (_skipTop + (_availableHeight - _h) / 2);
-	accumulate_min(ymin, centerY);
-	accumulate_max(ymax, centerY);
-	accumulate_max(_x, xmin);
-	accumulate_min(_x, xmax);
-	accumulate_max(_y, ymin);
-	accumulate_min(_y, ymax);
+	if (_fullScreenVideo) {
+		auto xmin = width() - _w, xmax = 0;
+		auto ymin = height() - _h, ymax = _minUsedTop;
+		accumulate_min(xmin, (width() - _w) / 2);
+		accumulate_max(xmax, (width() - _w) / 2);
+		const auto centerY = _minUsedTop + (_maxUsedHeight - _h) / 2;
+		accumulate_min(ymin, centerY);
+		accumulate_max(ymax, centerY);
+		accumulate_max(_x, xmin);
+		accumulate_min(_x, xmax);
+		accumulate_max(_y, ymin);
+		accumulate_min(_y, ymax);
+		return;
+	}
+	const auto rotated = ((finalContentRotation() % 180) == 90);
+	const auto visW = rotated ? _h : _w;
+	const auto visH = rotated ? _w : _h;
+	const auto marginX = std::min({
+		visW,
+		kPanKeepVisible,
+		std::max(width() / 2, 1),
+	});
+	const auto marginY = std::min({
+		visH,
+		kPanKeepVisible,
+		std::max((height() - _minUsedTop) / 2, 1),
+	});
+	const auto halfW = _w / 2.;
+	const auto halfH = _h / 2.;
+	const auto minCx = marginX - visW / 2.;
+	const auto maxCx = width() - marginX + visW / 2.;
+	const auto minCy = _minUsedTop + marginY - visH / 2.;
+	const auto maxCy = height() - marginY + visH / 2.;
+	const auto cx = std::clamp(_x + halfW, minCx, maxCx);
+	const auto cy = std::clamp(_y + halfH, minCy, maxCy);
+	_x = int(base::SafeRound(cx - halfW));
+	_y = int(base::SafeRound(cy - halfH));
 }
 
 auto OverlayWidget::scaledRecognitionRect(QPoint position)
@@ -8767,13 +8836,10 @@ void OverlayWidget::handleMouseMove(QPoint position) {
 		if (!_dragging
 			&& ((position - _mStart).manhattanLength()
 				>= QApplication::startDragDistance())) {
-			_dragging = QRect(_x, _y, _w, _h).contains(_mStart) ? 1 : -1;
+			_dragging = visualContentRect().contains(_mStart) ? 1 : -1;
 			if (_dragging > 0) {
-				if (_w > width() || _h > _maxUsedHeight) {
-					setCursor(style::cur_sizeall);
-				} else {
-					setCursor(style::cur_default);
-				}
+				_geometryAnimation.stop();
+				setCursor(style::cur_sizeall);
 			}
 		}
 		if (_dragging > 0) {
@@ -8920,14 +8986,21 @@ void OverlayWidget::updateOver(QPoint pos) {
 	if (_pressed || _dragging) return;
 
 	using SiblingType = Stories::SiblingType;
+	const auto contentRect = contentShown() ? visualContentRect() : QRect();
+	const auto leftNavHit = (!_stories && contentRect.intersects(_leftNav))
+		? _leftNavOver
+		: _leftNav;
+	const auto rightNavHit = (!_stories && contentRect.intersects(_rightNav))
+		? _rightNavOver
+		: _rightNav;
 	if (_fullScreenVideo) {
 		updateOverState(Over::Video);
 	} else if (_leftNavVisible
-		&& _leftNav.contains(pos)
+		&& leftNavHit.contains(pos)
 		&& !recognitionTakesMouse(pos)) {
 		updateOverState(Over::Left);
 	} else if (_rightNavVisible
-		&& _rightNav.contains(pos)
+		&& rightNavHit.contains(pos)
 		&& !recognitionTakesMouse(pos)) {
 		updateOverState(Over::Right);
 	} else if (_stories
@@ -8963,7 +9036,7 @@ void OverlayWidget::updateOver(QPoint pos) {
 		updateOverState(Over::Draw);
 	} else if (_recognizeVisible && _recognizeNav.contains(pos)) {
 		updateOverState(Over::Recognize);
-	} else if (contentShown() && finalContentRect().contains(pos)) {
+	} else if (contentShown() && contentRect.contains(pos)) {
 		if (_stories) {
 			updateOverState(Over::Video);
 		} else if (_streamed
@@ -9156,7 +9229,7 @@ bool OverlayWidget::handleContextMenu(std::optional<QPoint> position) {
 	if (_layerBg->topShownLayer()) {
 		return false;
 	} else if (position) {
-		if (!QRect(_x, _y, _w, _h).contains(*position)
+		if (!visualContentRect().contains(*position)
 				|| position->y() <= st::mediaviewTitleButton.height) {
 			return false;
 		}
@@ -9426,6 +9499,7 @@ void OverlayWidget::clearBeforeHide() {
 	_sharedMedia = nullptr;
 	_sharedMediaData = std::nullopt;
 	_sharedMediaDataKey = std::nullopt;
+	_pendingSharedMediaDelta = 0;
 	_userPhotos = nullptr;
 	_userPhotosData = std::nullopt;
 	_instantViewMedia = nullptr;

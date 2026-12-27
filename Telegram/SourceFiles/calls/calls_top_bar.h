@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/animations.h"
 #include "ui/effects/gradient.h"
 #include "ui/rp_widget.h"
+#include "ui/userpic_view.h"
 
 namespace Ui {
 class IconButton;
@@ -35,6 +36,7 @@ class Call;
 class GroupCall;
 class SignalBars;
 class Mute;
+class Hangup;
 enum class MuteState;
 enum class BarState;
 
@@ -69,12 +71,15 @@ private:
 
 	void initControls();
 	void setupInitialBrush();
+	void updateHeight();
 	void updateInfoLabels();
 	void setInfoLabels();
 	void updateDurationText();
 	void updateControlsGeometry();
 	void startDurationUpdateTimer(crl::time currentDuration);
 	void setMuted(bool mute);
+	[[nodiscard]] bool floatingMode() const;
+	[[nodiscard]] QRect pillRect() const;
 
 	void subscribeToMembersChanges(not_null<GroupCall*> call);
 	void updateUserpics();
@@ -84,6 +89,11 @@ private:
 	const std::shared_ptr<Ui::Show> _show;
 
 	bool _muted = false;
+	float64 _muteProgress = 0.;
+	Ui::PeerUserpicView _peerUserpic;
+	QRect _statusChipRect;
+	QRect _avatarRect;
+	QRect _infoPillRect;
 	std::vector<Ui::GroupCallUser> _users;
 	int _usersCount = 0;
 	std::unique_ptr<Ui::GroupCallUserpics> _userpics;
@@ -92,10 +102,9 @@ private:
 	object_ptr<SignalBars> _signalBars;
 	object_ptr<Ui::FlatLabel> _fullInfoLabel;
 	object_ptr<Ui::FlatLabel> _shortInfoLabel;
-	object_ptr<Ui::LabelSimple> _hangupLabel;
 	object_ptr<Mute> _mute;
 	object_ptr<Ui::AbstractButton> _info;
-	object_ptr<Ui::IconButton> _hangup;
+	object_ptr<Hangup> _hangup;
 	base::unique_qptr<Ui::RpWidget> _blobs;
 
 	rpl::variable<bool> _isGroupConnecting = false;
@@ -106,6 +115,7 @@ private:
 	anim::linear_gradients<BarState> _gradients;
 	Ui::Animations::Simple _switchStateAnimation;
 	Fn<void(float64)> _switchStateCallback;
+	Ui::Animations::Simple _infoHoverAnimation;
 
 	base::Timer _updateDurationTimer;
 

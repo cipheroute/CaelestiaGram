@@ -475,10 +475,13 @@ private:
 	void findCurrent();
 
 	void updateCursor();
-	void setZoomLevel(
-		int newZoom,
+	[[nodiscard]] float64 defaultZoomScale() const;
+	void setZoomScale(
+		float64 newScale,
 		bool force = false,
-		std::optional<QPoint> anchor = std::nullopt);
+		std::optional<QPoint> anchor = std::nullopt,
+		bool recenter = false,
+		bool animate = true);
 
 	void updatePlaybackState();
 	void refreshSystemMediaControls();
@@ -531,6 +534,7 @@ private:
 
 	[[nodiscard]] int finalContentRotation() const;
 	[[nodiscard]] QRect finalContentRect() const;
+	[[nodiscard]] QRect visualContentRect() const;
 	[[nodiscard]] ContentGeometry contentGeometry() const;
 	[[nodiscard]] ContentGeometry storiesContentGeometry(
 		const Stories::ContentLayout &layout,
@@ -556,10 +560,11 @@ private:
 
 	void zoomIn(std::optional<QPoint> anchor = std::nullopt);
 	void zoomOut(std::optional<QPoint> anchor = std::nullopt);
-	void zoomReset();
-	void zoomUpdate(
-		int32 &newZoom,
-		std::optional<QPoint> anchor = std::nullopt);
+	void zoomByFactor(
+		float64 factor,
+		std::optional<QPoint> anchor = std::nullopt,
+		bool animate = true);
+	void zoomReset(std::optional<QPoint> anchor = std::nullopt);
 	[[nodiscard]] QPoint zoomAnchor(QPointF globalPosition) const;
 
 	void paintRadialLoading(not_null<Renderer*> renderer);
@@ -739,7 +744,7 @@ private:
 
 	bool _streamingStartPaused = false;
 	bool _fullScreenVideo = false;
-	int _fullScreenZoomCache = 0;
+	float64 _fullScreenZoomCache = 1.;
 	float64 _lastPositiveVolume = 1.;
 
 	std::unique_ptr<GroupThumbs> _groupThumbs;
@@ -765,9 +770,9 @@ private:
 	int _x = 0, _y = 0, _w = 0, _h = 0;
 	bool _photoRedisplayQueued = false;
 	int _xStart = 0, _yStart = 0;
-	int _zoom = 0; // < 0 - out, 0 - none, > 0 - in
-	float64 _zoomToScreen = 0.; // for documents
-	float64 _zoomToDefault = 0.;
+	float64 _zoomScale = 1.;
+	float64 _zoomToScreen = 1.; // for documents
+	float64 _zoomToDefault = 1.;
 	QPoint _mStart;
 	bool _pressed = false;
 	bool _cursorOverriden = false;
@@ -846,6 +851,7 @@ private:
 	std::optional<int> _index; // Index in current _sharedMedia data.
 	std::optional<int> _fullIndex; // Index in full shared media.
 	std::optional<int> _fullCount;
+	int _pendingSharedMediaDelta = 0;
 	HistoryItem *_message = nullptr;
 
 	mtpRequestId _loadRequest = 0;
@@ -932,7 +938,6 @@ private:
 	base::flat_map<Over, anim::value> _animationOpacities;
 
 	int _verticalWheelDelta = 0;
-	float64 _pinchZoomAccumulated = 0.;
 	bool _zoomAtLimit = false;
 	bool _swipeNavigating = false;
 

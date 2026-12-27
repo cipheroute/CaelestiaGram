@@ -4016,6 +4016,55 @@ void ApiWrap::requestSharedMedia(
 		SharedMediaType type,
 		MsgId messageId,
 		SliceType slice) {
+	if (!messageId && slice == SliceType::Around) {
+		if (topicRootId && type == SharedMediaType::ChatPhoto) {
+			return;
+		}
+		const auto filter = Api::PrepareSearchFilter(type);
+		if (filter.type() == mtpc_inputMessagesFilterEmpty) {
+			return;
+		}
+		const auto key = SharedMediaRequest{
+			peer,
+			topicRootId,
+			monoforumPeerId,
+			type,
+			messageId,
+			slice,
+		};
+		if (_sharedMediaRequests.contains(key)) {
+			return;
+		}
+		_sharedMediaRequests.emplace(key);
+		_sharedMediaCountBatches[{
+			peer,
+			topicRootId,
+			monoforumPeerId,
+		}].emplace(type);
+		if (!_sharedMediaCountFlushScheduled) {
+			_sharedMediaCountFlushScheduled = true;
+			crl::on_main(_session, [=] {
+				flushSharedMediaCountBatches();
+			});
+		}
+		return;
+	}
+	requestSharedMediaSearch(
+		peer,
+		topicRootId,
+		monoforumPeerId,
+		type,
+		messageId,
+		slice);
+}
+
+void ApiWrap::requestSharedMediaSearch(
+		not_null<PeerData*> peer,
+		MsgId topicRootId,
+		PeerId monoforumPeerId,
+		SharedMediaType type,
+		MsgId messageId,
+		SliceType slice) {
 	const auto key = SharedMediaRequest{
 		peer,
 		topicRootId,
@@ -4067,6 +4116,132 @@ void ApiWrap::requestSharedMedia(
 		}).send();
 	});
 	_sharedMediaRequests.emplace(key);
+}
+
+void ApiWrap::flushSharedMediaCountBatches() {
+	_sharedMediaCountFlushScheduled = false;
+	auto batches = base::take(_sharedMediaCountBatches);
+	for (auto &[batchKey, types] : batches) {
+		if (types.empty()) {
+			continue;
+		}
+		auto filters = QVector<MTPMessagesFilter>();
+		filters.reserve(types.size());
+		auto filterToType = base::flat_map<mtpTypeId, SharedMediaType>();
+		for (const auto type : types) {
+			const auto filter = Api::PrepareSearchFilter(type);
+			filters.push_back(filter);
+			filterToType.emplace(filter.type(), type);
+		}
+		const auto history = _session->data().history(batchKey.peer);
+		auto &histories = history->owner().histories();
+		const auto requestType = Data::Histories::RequestType::History;
+		const auto keyCopy = batchKey;
+		const auto typesCopy = std::move(types);
+		histories.sendRequest(history, requestType, [
+			=,
+			filters = std::move(filters),
+			filterToType = std::move(filterToType)
+		](Fn<void()> finish) {
+			using Flag = MTPmessages_GetSearchCounters::Flag;
+			const auto flags = (keyCopy.topicRootId
+				? Flag::f_top_msg_id
+				: Flag(0))
+				| (keyCopy.monoforumPeerId
+					? Flag::f_saved_peer_id
+					: Flag(0));
+			return request(MTPmessages_GetSearchCounters(
+				MTP_flags(flags),
+				keyCopy.peer->input(),
+				(keyCopy.monoforumPeerId
+					? keyCopy.peer->owner().peer(keyCopy.monoforumPeerId)->input()
+					: MTPInputPeer()),
+				MTP_int(keyCopy.topicRootId),
+				MTP_vector<MTPMessagesFilter>(filters)
+			)).done([=](const MTPVector<MTPmessages_SearchCounter> &result) {
+				auto received = base::flat_set<SharedMediaType>();
+				for (const auto &entry : result.v) {
+					const auto &data = entry.data();
+					const auto i = filterToType.find(data.vfilter().type());
+					if (i == end(filterToType)) {
+						continue;
+					}
+					const auto type = i->second;
+					received.emplace(type);
+					_sharedMediaRequests.remove(SharedMediaRequest{
+						keyCopy.peer,
+						keyCopy.topicRootId,
+						keyCopy.monoforumPeerId,
+						type,
+						MsgId(0),
+						SliceType::Around,
+					});
+					auto parsed = Api::SearchResult();
+					parsed.noSkipRange = MsgRange{ 0, 0 };
+					parsed.fullCount = data.vcount().v;
+					sharedMediaDone(
+						keyCopy.peer,
+						keyCopy.topicRootId,
+						keyCopy.monoforumPeerId,
+						type,
+						std::move(parsed));
+				}
+				for (const auto type : typesCopy) {
+					if (!received.contains(type)) {
+						_sharedMediaRequests.remove(SharedMediaRequest{
+							keyCopy.peer,
+							keyCopy.topicRootId,
+							keyCopy.monoforumPeerId,
+							type,
+							MsgId(0),
+							SliceType::Around,
+						});
+						auto parsed = Api::SearchResult();
+						parsed.noSkipRange = MsgRange{ 0, 0 };
+						parsed.fullCount = 0;
+						sharedMediaDone(
+							keyCopy.peer,
+							keyCopy.topicRootId,
+							keyCopy.monoforumPeerId,
+							type,
+							std::move(parsed));
+					}
+				}
+				finish();
+			}).fail([=](const MTP::Error &error) {
+				for (const auto type : typesCopy) {
+					_sharedMediaRequests.remove(SharedMediaRequest{
+						keyCopy.peer,
+						keyCopy.topicRootId,
+						keyCopy.monoforumPeerId,
+						type,
+						MsgId(0),
+						SliceType::Around,
+					});
+				}
+				finish();
+				const auto &err = error.type();
+				const auto fatalPeerError = (err == u"CHANNEL_PRIVATE"_q)
+					|| (err == u"CHANNEL_PUBLIC_GROUP_NA"_q)
+					|| (err == u"USER_BANNED_IN_CHANNEL"_q)
+					|| (err == u"PEER_ID_INVALID"_q)
+					|| (err == u"CHANNEL_INVALID"_q)
+					|| (err == u"CHAT_ID_INVALID"_q)
+					|| (err == u"USER_ID_INVALID"_q);
+				if (!fatalPeerError) {
+					for (const auto type : typesCopy) {
+						requestSharedMediaSearch(
+							keyCopy.peer,
+							keyCopy.topicRootId,
+							keyCopy.monoforumPeerId,
+							type,
+							MsgId(0),
+							SliceType::Around);
+					}
+				}
+			}).send();
+		});
+	}
 }
 
 void ApiWrap::requestPinnedMessagesIfNeeded(

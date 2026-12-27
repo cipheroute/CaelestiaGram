@@ -339,6 +339,9 @@ void PeerListBox::resizeEvent(QResizeEvent *e) {
 }
 
 void PeerListBox::paintEvent(QPaintEvent *e) {
+	if (!testAttribute(Qt::WA_OpaquePaintEvent)) {
+		return;
+	}
 	auto p = QPainter(this);
 
 	const auto &bg = _controller->computeListSt().bg;

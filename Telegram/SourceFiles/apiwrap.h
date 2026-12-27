@@ -660,6 +660,14 @@ private:
 		TimeId when,
 		Callback &&callback);
 
+	void requestSharedMediaSearch(
+		not_null<PeerData*> peer,
+		MsgId topicRootId,
+		PeerId monoforumPeerId,
+		SharedMediaType type,
+		MsgId messageId,
+		SliceType slice);
+	void flushSharedMediaCountBatches();
 	void sharedMediaDone(
 		not_null<PeerData*> peer,
 		MsgId topicRootId,
@@ -827,6 +835,20 @@ private:
 			const SharedMediaRequest&) = default;
 	};
 	base::flat_set<SharedMediaRequest> _sharedMediaRequests;
+
+	struct SharedMediaCountBatchKey {
+		not_null<PeerData*> peer;
+		MsgId topicRootId = 0;
+		PeerId monoforumPeerId = 0;
+
+		friend inline auto operator<=>(
+			const SharedMediaCountBatchKey&,
+			const SharedMediaCountBatchKey&) = default;
+	};
+	base::flat_map<
+		SharedMediaCountBatchKey,
+		base::flat_set<SharedMediaType>> _sharedMediaCountBatches;
+	bool _sharedMediaCountFlushScheduled = false;
 
 	struct HistoryRequest {
 		not_null<PeerData*> peer;

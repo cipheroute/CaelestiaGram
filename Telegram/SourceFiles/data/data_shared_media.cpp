@@ -550,6 +550,19 @@ rpl::producer<SharedMediaWithLastSlice> SharedMediaWithLastViewer(
 					std::move(update),
 					std::nullopt));
 			});
+		} else if (key.type != Type::ChatPhoto) {
+			return SharedMediaMergedViewer(
+				session,
+				std::move(viewerKey),
+				limitBefore,
+				limitAfter
+			) | rpl::on_next([=](SparseIdsMergedSlice &&update) {
+				consumer.put_next(SharedMediaWithLastSlice(
+					session,
+					key,
+					std::move(update),
+					std::nullopt));
+			});
 		}
 		return rpl::combine(
 			SharedMediaMergedViewer(

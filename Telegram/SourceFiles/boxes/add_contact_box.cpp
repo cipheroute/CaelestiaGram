@@ -1148,9 +1148,9 @@ void SetupChannelBox::keyPressEvent(QKeyEvent *e) {
 }
 
 void SetupChannelBox::paintEvent(QPaintEvent *e) {
-	auto p = QPainter(this);
+	BoxContent::paintEvent(e);
 
-	p.fillRect(e->rect(), st::boxBg);
+	auto p = QPainter(this);
 	p.setPen(st::newGroupAboutFg);
 
 	if (_public) {

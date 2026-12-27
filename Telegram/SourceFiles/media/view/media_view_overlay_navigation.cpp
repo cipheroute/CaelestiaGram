@@ -17,11 +17,9 @@ std::optional<OverlayWidget::Entity> OverlayWidget::nextSharedMediaEntity(
 		return std::nullopt;
 	}
 	const auto size = _sharedMediaData->size();
-	auto index = *_index + delta;
-	if (index < 0 || index >= size) {
-		return std::nullopt;
-	}
-	for (; index >= 0 && index < size; index += delta) {
+	for (auto index = *_index + delta;
+			index >= 0 && index < size;
+			index += delta) {
 		const auto entity = entityForSharedMedia(index);
 		if (entity.valid()) {
 			return entity;
